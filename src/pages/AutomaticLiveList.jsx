@@ -34,39 +34,60 @@ import EditIcon from '@mui/icons-material/Edit';
 import CalendarMonthIcon from '@mui/icons-material/CalendarMonth';
 
 /**
+ * Normalize Unicode/stylish fonts, diacritics, and punctuation while preserving letters/digits across scripts
+ */
+function normalizeMatchText(str) {
+  if (!str) return '';
+  return String(str)
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
  * Fuzzy Name Matcher: Computes similarity percentage between 0% and 100%
  */
 function calculateNameMatch(submittedName, playStoreName) {
   if (!submittedName || !playStoreName) return 0;
-  
-  // Clean strings
-  const s1 = submittedName.toLowerCase().replace(/[^a-z0-9]/g, ' ').replace(/\s+/g, ' ').trim();
-  const s2 = playStoreName.toLowerCase().replace(/[^a-z0-9]/g, ' ').replace(/\s+/g, ' ').trim();
-  
-  if (s1 === s2) return 100;
+
+  const s1 = normalizeMatchText(submittedName);
+  const s2 = normalizeMatchText(playStoreName);
+
   if (!s1 || !s2) return 0;
+  if (s1 === s2) return 100;
+
+  // Compact match ignoring spaces (e.g. "Subha Deep" vs "Subhadeep")
+  const c1 = s1.replace(/\s+/g, '');
+  const c2 = s2.replace(/\s+/g, '');
+  if (c1 === c2) return 99;
 
   // Substring or contain match
-  if (s1.length > 2 && s2.length > 2) {
-    if (s1 === s2) return 100;
-    if (s1.includes(s2) || s2.includes(s1)) {
-      const ratio = Math.min(s1.length, s2.length) / Math.max(s1.length, s2.length);
+  if (c1.length > 2 && c2.length > 2) {
+    if (s1.includes(s2) || s2.includes(s1) || c1.includes(c2) || c2.includes(c1)) {
+      const ratio = Math.min(c1.length, c2.length) / Math.max(c1.length, c2.length);
       return Math.round(85 + (ratio * 15));
     }
   }
 
-  // Token matching (first name, last name order variations)
-  const words1 = s1.split(' ').filter(w => w.length > 1);
-  const words2 = s2.split(' ').filter(w => w.length > 1);
+  // Token matching (supports single-character initials like "Rahul S" vs "Rahul Sharma")
+  const words1 = s1.split(' ').filter(Boolean);
+  const words2 = s2.split(' ').filter(Boolean);
   if (words1.length > 0 && words2.length > 0) {
-    let matchedWords = 0;
+    let matchedScore = 0;
     for (const w1 of words1) {
-      if (words2.some(w2 => w2 === w1 || (w1.length > 3 && w2.includes(w1)) || (w2.length > 3 && w1.includes(w2)))) {
-        matchedWords++;
+      if (words2.some(w2 => w2 === w1 || (w1.length > 2 && w2.includes(w1)) || (w2.length > 2 && w1.includes(w2)))) {
+        matchedScore += 1;
+      } else if (w1.length === 1 && words2.some(w2 => w2.startsWith(w1))) {
+        matchedScore += 0.85;
+      } else if (words2.some(w2 => w2.length === 1 && w1.startsWith(w2))) {
+        matchedScore += 0.85;
       }
     }
-    const tokenRatio = matchedWords / Math.max(words1.length, words2.length);
-    if (tokenRatio >= 0.8) return Math.round(tokenRatio * 95);
+    const tokenRatio = matchedScore / Math.max(words1.length, words2.length);
+    if (tokenRatio >= 0.8) return Math.min(98, Math.round(tokenRatio * 95));
     if (tokenRatio >= 0.5) return Math.round(tokenRatio * 85);
   }
 
@@ -111,6 +132,9 @@ export default function AutomaticLiveList() {
   // Google Sheet Data States
   const [sheetData, setSheetData] = useState(null);
   const [viewTab, setViewTab] = useState(0); // 0: Auto Matched, 1: Unmatched / Low Match, 2: All Submissions, 3: Google Sheet Reviews
+  const [selectedLiveDate, setSelectedLiveDate] = useState(() =>
+    new Date(new Date().getTime() + 330 * 60000).toISOString().split('T')[0]
+  );
   const [todayApps, setTodayApps] = useState([]);
 
   // Cached Bulker Desks & Acceptances
@@ -275,24 +299,24 @@ export default function AutomaticLiveList() {
     }
   };
 
-  // Fetch today's scheduled apps on mount
+  // Fetch scheduled apps whenever selectedLiveDate changes
   useEffect(() => {
-    fetchTodayApps();
-  }, []);
+    fetchAppsByDate(selectedLiveDate);
+  }, [selectedLiveDate]);
 
-  const fetchTodayApps = async () => {
+  const fetchAppsByDate = async (targetDate) => {
     try {
-      const todayIST = new Date(new Date().getTime() + 330 * 60000).toISOString().split('T')[0];
+      const queryDate = targetDate || new Date(new Date().getTime() + 330 * 60000).toISOString().split('T')[0];
       const { data, error } = await supabase
         .from('apps')
         .select('id, task_id, app_name, app_package, app_date, live_checking_date')
-        .eq('live_checking_date', todayIST)
+        .eq('live_checking_date', queryDate)
         .order('task_id', { ascending: false });
       if (!error && data) {
         setTodayApps(data);
       }
     } catch (e) {
-      console.warn('Error fetching today apps:', e.message);
+      console.warn('Error fetching scheduled apps:', e.message);
     }
   };
 
@@ -966,26 +990,38 @@ export default function AutomaticLiveList() {
         </Paper>
       </Box>
 
-      {/* Quick Access Pills for Today's Scheduled Apps */}
-      {todayApps.length > 0 && (
-        <Paper 
-          sx={{ 
-            p: 1.5, 
-            mb: 3, 
-            borderRadius: 1, 
-            bgcolor: isDark ? '#111827' : '#f8fafc', 
-            border: `1px solid ${isDark ? '#1f293d' : '#e2e8f0'}`,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 1.5,
-            flexWrap: 'wrap'
-          }}
-        >
+      {/* Quick Access Pills for Scheduled Apps by Date */}
+      <Paper 
+        sx={{ 
+          p: 1.5, 
+          mb: 3, 
+          borderRadius: 1, 
+          bgcolor: isDark ? '#111827' : '#f8fafc', 
+          border: `1px solid ${isDark ? '#1f293d' : '#e2e8f0'}`,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 1.5,
+          flexWrap: 'wrap'
+        }}
+      >
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
           <Typography variant="body2" fontWeight="bold" sx={{ color: '#8b5cf6', display: 'flex', alignItems: 'center', gap: 0.5 }}>
-            <CalendarMonthIcon fontSize="small" /> Today&apos;s Live Apps ({todayApps.length}):
+            <CalendarMonthIcon fontSize="small" /> Live Apps ({todayApps.length}):
           </Typography>
-          <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-            {todayApps.map(app => (
+          <TextField
+            type="date"
+            size="small"
+            value={selectedLiveDate}
+            onChange={(e) => setSelectedLiveDate(e.target.value)}
+            sx={{
+              '& input': { py: 0.5, px: 1, fontSize: 12 },
+              '& fieldset': { borderRadius: 1 }
+            }}
+          />
+        </Box>
+        <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+          {todayApps.length > 0 ? (
+            todayApps.map(app => (
               <Chip
                 key={app.id}
                 label={`#${app.task_id} ${app.app_name}`}
@@ -999,10 +1035,14 @@ export default function AutomaticLiveList() {
                 size="small"
                 sx={{ fontWeight: 600, fontSize: 12, borderRadius: 1 }}
               />
-            ))}
-          </Box>
-        </Paper>
-      )}
+            ))
+          ) : (
+            <Typography variant="caption" color="text.secondary">
+              No apps scheduled for {formatKolkataDate(selectedLiveDate)}.
+            </Typography>
+          )}
+        </Box>
+      </Paper>
 
       {/* App Details Header & Google Sheet Status */}
       {appDetails && (
@@ -1085,9 +1125,11 @@ export default function AutomaticLiveList() {
                     </Typography>
                     {sheetData ? (
                       <Chip 
-                        label={`Synced (${sheetData.total_reviews} Play Store Reviews)`} 
+                        label={(sheetData.reviews || []).length > 0
+                          ? `Synced (${sheetData.reviews.length} Play Store Reviews)`
+                          : `Sheet Linked (0 Reviews Loaded — Click Re-sync)`}
                         size="small" 
-                        color="success" 
+                        color={(sheetData.reviews || []).length > 0 ? 'success' : 'warning'} 
                         sx={{ fontWeight: 'bold' }} 
                       />
                     ) : (

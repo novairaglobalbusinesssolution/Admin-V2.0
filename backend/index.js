@@ -1881,10 +1881,9 @@ app.post('/api/live-sheets/manual-extract/:taskId', async (req, res) => {
             return res.status(404).json({ error: `App with Task ID #${taskId} not found` });
         }
 
-        // Strict filter: Extract reviews ONLY for the App's Release Date (app_date)
-        const targetAppDate = app.app_date || liveSheetsService.getISTDateString();
-        const startDate = targetAppDate;
-        const endDate = targetAppDate;
+        // Extract reviews from release date (app_date) through live_checking_date / today (IST)
+        const { startDate, endDate } = liveSheetsService.computeAppScrapeWindow(app);
+        const targetAppDate = startDate || liveSheetsService.getISTDateString();
 
         const extractRes = await liveSheetsService.scrapePlayStoreReviewsInline(
             app.app_package,
@@ -1904,58 +1903,13 @@ app.post('/api/live-sheets/manual-extract/:taskId', async (req, res) => {
 
         const sheetRes = await liveSheetsService.syncToGoogleSheet(app, reviews);
 
-        const cacheRecord = {
-            task_id: String(app.task_id),
-            app_id: app.id,
-            app_name: app.app_name,
-            app_package: app.app_package,
-            clean_package_id: liveSheetsService.extractPackageId(app.app_package),
-            app_date: app.app_date,
-            live_checking_date: app.live_checking_date,
-            total_reviews: reviews.length,
-            extracted_at: new Date().toISOString(),
-            sheet_url: sheetRes.sheet_url || '',
-            excel_path: excelPath || '',
-            reviews: reviews.map(r => ({
-                userName: r.userName || 'Anonymous',
-                rating: r.rating || 5,
-                content: r.content || '',
-                at: r.at || '',
-                date: r.date || '',
-                country: r.country || 'IN'
-            }))
-        };
-
-        const fs = require('fs');
-        const path = require('path');
-        const CACHE_FILE = path.join(__dirname, 'live_sheet_cache.json');
-        let cache = {};
-        try {
-            if (fs.existsSync(CACHE_FILE)) {
-                cache = JSON.parse(fs.readFileSync(CACHE_FILE, 'utf-8') || '{}');
-            }
-        } catch (_) {}
-        cache[String(app.task_id)] = cacheRecord;
-        cache[String(app.id)] = cacheRecord;
-        fs.writeFileSync(CACHE_FILE, JSON.stringify(cache, null, 2), 'utf-8');
-
-        // Also save to database
-        try {
-            await supabaseSystem.from('app_settings').upsert({
-                setting_key: `live_sheet_${app.task_id}`,
-                setting_value: JSON.stringify({
-                    task_id: String(app.task_id),
-                    app_name: app.app_name,
-                    sheet_url: cacheRecord.sheet_url,
-                    excel_path: cacheRecord.excel_path,
-                    total_reviews: reviews.length,
-                    app_date: app.app_date,
-                    live_checking_date: app.live_checking_date,
-                    updated_at: new Date().toISOString()
-                }),
-                updated_at: new Date().toISOString()
-            });
-        } catch (_) {}
+        const cacheRecord = await liveSheetsService.saveExtractedSheetRecord(
+            app,
+            reviews,
+            excelPath,
+            sheetRes,
+            supabaseSystem
+        );
 
         res.json({
             status: 'success',
@@ -1968,10 +1922,10 @@ app.post('/api/live-sheets/manual-extract/:taskId', async (req, res) => {
 });
 
 // View Online Spreadsheet in Google Sheets style
-app.get('/api/live-sheets/view-sheet/:taskId', (req, res) => {
+app.get('/api/live-sheets/view-sheet/:taskId', async (req, res) => {
     try {
         const { taskId } = req.params;
-        const cached = liveSheetsService.getCachedReviews(taskId);
+        const cached = await liveSheetsService.getCachedReviews(taskId, supabaseSystem);
         if (!cached || !cached.reviews) {
             return res.status(404).send(`
                 <html>
@@ -2101,10 +2055,10 @@ app.get('/api/live-sheets/view-sheet/:taskId', (req, res) => {
 });
 
 // Download original Excel file directly
-app.get('/api/live-sheets/download/:taskId', (req, res) => {
+app.get('/api/live-sheets/download/:taskId', async (req, res) => {
     try {
         const { taskId } = req.params;
-        const cached = liveSheetsService.getCachedReviews(taskId);
+        const cached = await liveSheetsService.getCachedReviews(taskId, supabaseSystem);
         if (cached && cached.excel_path && require('fs').existsSync(cached.excel_path)) {
             return res.download(cached.excel_path);
         }
@@ -2115,7 +2069,7 @@ app.get('/api/live-sheets/download/:taskId', (req, res) => {
                 cached.reviews,
                 cached.task_id,
                 cached.app_name,
-                cached.live_checking_date
+                cached.app_date || cached.live_checking_date
             );
             if (tempPath && require('fs').existsSync(tempPath)) {
                 return res.download(tempPath);

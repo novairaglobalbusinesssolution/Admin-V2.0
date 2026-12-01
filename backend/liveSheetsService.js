@@ -99,7 +99,58 @@ function extractPackageId(raw) {
 }
 
 /**
- * Native Inline Play Store Scraper
+ * Normalize a date input (YYYY-MM-DD, DD/MM/YYYY, or Date) to YYYY-MM-DD
+ */
+function normalizeISODate(dateInput) {
+    if (!dateInput) return '';
+    const str = String(dateInput).trim();
+    const isoMatch = str.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (isoMatch) {
+        return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
+    }
+    const dmyMatch = str.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+    if (dmyMatch) {
+        return `${dmyMatch[3]}-${dmyMatch[2].padStart(2, '0')}-${dmyMatch[1].padStart(2, '0')}`;
+    }
+    const parsed = new Date(str);
+    if (!isNaN(parsed.getTime())) {
+        const ist = new Date(parsed.getTime() + (330 * 60000));
+        return ist.toISOString().split('T')[0];
+    }
+    return '';
+}
+
+/**
+ * Parse YYYY-MM-DD in Asia/Kolkata (+05:30) as exact start or end of IST day
+ */
+function parseISTDateBoundary(dateStr, endOfDay = false) {
+    const iso = normalizeISODate(dateStr) || getISTDateString();
+    const timePart = endOfDay ? '23:59:59.999' : '00:00:00.000';
+    return new Date(`${iso}T${timePart}+05:30`);
+}
+
+/**
+ * Format a Date as YYYY-MM-DD HH:MM:SS in Asia/Kolkata (IST)
+ */
+function formatISTTimestamp(dateObj) {
+    const ist = new Date(dateObj.getTime() + (330 * 60000));
+    return ist.toISOString().replace('T', ' ').substring(0, 19);
+}
+
+/**
+ * Compute scrape window from app release date (app_date) through live_checking_date / today (IST)
+ */
+function computeAppScrapeWindow(app) {
+    const todayIST = getISTDateString();
+    const startDate = normalizeISODate(app?.app_date) || todayIST;
+    const liveDate = normalizeISODate(app?.live_checking_date) || todayIST;
+    let endDate = todayIST >= liveDate ? todayIST : liveDate;
+    if (endDate < startDate) endDate = startDate;
+    return { startDate, endDate };
+}
+
+/**
+ * Native Inline Play Store Scraper (Asia/Kolkata IST boundaries)
  */
 async function scrapePlayStoreReviewsInline(packageId, startDateStr, endDateStr, country = 'in', maxReviews = 5000) {
     const cleanPkg = extractPackageId(packageId);
@@ -107,19 +158,16 @@ async function scrapePlayStoreReviewsInline(packageId, startDateStr, endDateStr,
         return { success: false, error: 'Invalid or missing package ID', package_id: packageId, reviews: [] };
     }
 
-    const startDate = new Date(startDateStr);
-    startDate.setHours(0, 0, 0, 0);
+    const startDate = parseISTDateBoundary(startDateStr, false);
+    const endDate = parseISTDateBoundary(endDateStr, true);
 
-    const endDate = new Date(endDateStr);
-    endDate.setHours(23, 59, 59, 999);
-
-    logJob(`Scraping Play Store stream for '${cleanPkg}' (Window: ${startDateStr} to ${endDateStr})...`);
+    logJob(`Scraping Play Store stream for '${cleanPkg}' (IST Window: ${startDateStr} to ${endDateStr})...`);
 
     const allReviews = [];
     const seenIds = new Set();
     let nextToken = undefined;
     let pageCount = 0;
-    const maxPages = 25;
+    const maxPages = 40;
 
     try {
         while (pageCount < maxPages && allReviews.length < maxReviews) {
@@ -141,6 +189,7 @@ async function scrapePlayStoreReviewsInline(packageId, startDateStr, endDateStr,
             if (batch.length === 0) break;
 
             let stopOlder = false;
+            let consecutiveOlder = 0;
 
             for (const r of batch) {
                 const revId = r.id || `${r.userName}_${r.date}`;
@@ -148,14 +197,22 @@ async function scrapePlayStoreReviewsInline(packageId, startDateStr, endDateStr,
                 seenIds.add(revId);
 
                 const revDate = new Date(r.date);
+                if (isNaN(revDate.getTime())) continue;
 
                 if (revDate < startDate) {
-                    stopOlder = true;
-                    break;
+                    consecutiveOlder++;
+                    // Allow a few pinned/edited out-of-order reviews before stopping pagination
+                    if (consecutiveOlder >= 15) {
+                        stopOlder = true;
+                        break;
+                    }
+                    continue;
                 }
 
+                consecutiveOlder = 0;
+
                 if (revDate <= endDate && revDate >= startDate) {
-                    const formattedAt = revDate.toISOString().replace('T', ' ').substring(0, 19);
+                    const formattedAt = formatISTTimestamp(revDate);
                     allReviews.push({
                         reviewId: r.id || revId,
                         userName: r.userName || 'Anonymous',
@@ -377,12 +434,11 @@ async function processAllLiveAppsSequentially(supabaseWork, supabaseSystem, targ
                 logJob(`--------------------------------------------------------------------------------`);
                 logJob(`[App ${i + 1}/${apps.length}] Processing Task #${app.task_id}: ${app.app_name}`);
 
-                // Strict filter: Extract reviews ONLY for the App's Release Date (app_date)
-                const targetAppDate = app.app_date || activeDate;
-                const startDate = targetAppDate;
-                const endDate = targetAppDate;
+                // Scrape reviews from release date (app_date) through live_checking_date / today (IST)
+                const { startDate, endDate } = computeAppScrapeWindow(app);
+                const targetAppDate = startDate || activeDate;
 
-                logJob(`Extracting reviews strictly for release date: ${targetAppDate}`);
+                logJob(`Extracting reviews for IST window: ${startDate} to ${endDate}`);
 
                 // 1. Extract reviews
                 const extractRes = await scrapePlayStoreReviewsInline(
@@ -408,53 +464,8 @@ async function processAllLiveAppsSequentially(supabaseWork, supabaseSystem, targ
                 // 3. Sync to Google Sheet
                 const sheetRes = await syncToGoogleSheet(app, reviews);
 
-                const record = {
-                    task_id: String(app.task_id),
-                    app_id: app.id,
-                    app_name: app.app_name,
-                    app_package: app.app_package,
-                    clean_package_id: extractPackageId(app.app_package),
-                    app_date: app.app_date,
-                    live_checking_date: app.live_checking_date,
-                    total_reviews: reviews.length,
-                    extracted_at: new Date().toISOString(),
-                    sheet_url: sheetRes.sheet_url || '',
-                    excel_path: excelPath || '',
-                    reviews: reviews.map(r => ({
-                        userName: r.userName || 'Anonymous',
-                        rating: r.rating || 5,
-                        content: r.content || '',
-                        at: r.at || '',
-                        date: r.date || '',
-                        country: r.country || 'IN'
-                    }))
-                };
-
-                cache[String(app.task_id)] = record;
-                cache[String(app.id)] = record;
-                writeCache(cache);
-
-                // 4. Save/Store Sheet link in Supabase app_settings table permanently
-                try {
-                    const settingKey = `live_sheet_${app.task_id}`;
-                    await supabaseSystem.from('app_settings').upsert({
-                        setting_key: settingKey,
-                        setting_value: JSON.stringify({
-                            task_id: String(app.task_id),
-                            app_name: app.app_name,
-                            sheet_url: record.sheet_url,
-                            excel_path: record.excel_path,
-                            total_reviews: reviews.length,
-                            app_date: app.app_date,
-                            live_checking_date: app.live_checking_date,
-                            updated_at: new Date().toISOString()
-                        }),
-                        updated_at: new Date().toISOString()
-                    });
-                    logJob(`Saved Google Sheet link to database (app_settings: '${settingKey}')`);
-                } catch (dbErr) {
-                    logJob(`Warning storing sheet url to DB: ${dbErr.message}`);
-                }
+                // 4. Persist full record (including reviews) to disk cache & Supabase app_settings
+                const record = await saveExtractedSheetRecord(app, reviews, excelPath, sheetRes, supabaseSystem, cache);
 
                 const appResult = {
                     task_id: app.task_id,
@@ -628,18 +639,126 @@ function getCurrentJobStatus() {
 }
 
 /**
- * Get cached extracted reviews for a single task ID or app ID (memory/disk + database fallback)
+ * Save extracted sheet metadata and reviews to both disk cache and Supabase app_settings
+ */
+async function saveExtractedSheetRecord(app, reviews, excelPath, sheetRes, supabaseSystem, existingCache = null) {
+    const cleanReviews = (reviews || []).map(r => ({
+        userName: r.userName || 'Anonymous',
+        rating: r.rating || 5,
+        content: r.content || '',
+        at: r.at || '',
+        date: r.date || '',
+        country: r.country || 'IN'
+    }));
+
+    const record = {
+        task_id: String(app.task_id),
+        app_id: app.id,
+        app_name: app.app_name,
+        app_package: app.app_package,
+        clean_package_id: extractPackageId(app.app_package),
+        app_date: app.app_date,
+        live_checking_date: app.live_checking_date,
+        total_reviews: cleanReviews.length,
+        extracted_at: new Date().toISOString(),
+        sheet_url: (sheetRes && sheetRes.sheet_url) || app.sheet_url || '',
+        excel_path: excelPath || app.excel_path || '',
+        reviews: cleanReviews
+    };
+
+    const cache = existingCache || readCache();
+    cache[String(app.task_id)] = record;
+    if (app.id) cache[String(app.id)] = record;
+    writeCache(cache);
+
+    if (supabaseSystem) {
+        try {
+            const settingKey = `live_sheet_${app.task_id}`;
+            // Store up to 2500 reviews in Supabase so past dates survive server restarts/redeploys
+            const persistedRecord = {
+                ...record,
+                reviews: cleanReviews.slice(0, 2500),
+                updated_at: new Date().toISOString()
+            };
+            await supabaseSystem.from('app_settings').upsert({
+                setting_key: settingKey,
+                setting_value: JSON.stringify(persistedRecord),
+                updated_at: new Date().toISOString()
+            });
+            logJob(`Saved Google Sheet + ${persistedRecord.reviews.length} reviews to database (app_settings: '${settingKey}')`);
+        } catch (dbErr) {
+            logJob(`Warning storing sheet record to DB: ${dbErr.message}`);
+        }
+    }
+
+    return record;
+}
+
+/**
+ * Fallback: Fetch reviews directly from a public Google Sheet URL via CSV export
+ */
+async function fetchReviewsFromGoogleSheet(sheetUrl) {
+    if (!sheetUrl || typeof sheetUrl !== 'string') return [];
+    const match = sheetUrl.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+    if (!match || !match[1]) return [];
+
+    const sheetId = match[1];
+    const csvUrl = `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=csv`;
+
+    try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 12000);
+        const res = await fetch(csvUrl, { signal: controller.signal, redirect: 'follow' });
+        clearTimeout(timer);
+
+        if (!res.ok) return [];
+        const csvText = await res.text();
+        if (!csvText || csvText.trim().startsWith('<')) return [];
+
+        const workbook = XLSX.read(csvText, { type: 'string' });
+        const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+        if (!firstSheet) return [];
+
+        const rows = XLSX.utils.sheet_to_json(firstSheet, { defval: '' });
+        return rows
+            .map(row => {
+                const userName = String(row['Reviewer Name'] || row['userName'] || row['Name'] || '').trim();
+                const atVal = String(row['Review Date & Time'] || row['at'] || '').trim();
+                const ratingVal = parseInt(row['Rating'] || row['Rating (Stars)'] || row['rating'] || 5, 10) || 5;
+                const contentVal = String(row['Review Content'] || row['content'] || '').trim();
+                const countryVal = String(row['Country'] || row['country'] || 'IN').trim();
+                return {
+                    userName: userName || 'Anonymous',
+                    rating: ratingVal,
+                    content: contentVal,
+                    at: atVal,
+                    date: atVal ? atVal.split(' ')[0] : '',
+                    country: countryVal
+                };
+            })
+            .filter(r => r.userName !== 'Anonymous' || r.content !== '');
+    } catch (err) {
+        logJob(`Warning reading Google Sheet CSV fallback (${sheetId}): ${err.message}`);
+        return [];
+    }
+}
+
+/**
+ * Get cached extracted reviews for a single task ID or app ID
+ * Checks: 1) Disk cache -> 2) Supabase app_settings -> 3) Live Google Sheet CSV fallback
  */
 async function getCachedReviews(taskIdOrAppId, supabaseSystem = null) {
     const cache = readCache();
-    if (cache[String(taskIdOrAppId)]) {
-        return cache[String(taskIdOrAppId)];
-    }
+    let record = cache[String(taskIdOrAppId)] || null;
 
-    // Database fallback if system supabase client is provided
-    if (supabaseSystem) {
+    // Database fallback if missing from disk cache OR missing reviews array
+    const numericTaskId = /^\d+$/.test(String(taskIdOrAppId).trim())
+        ? String(taskIdOrAppId).trim()
+        : (record?.task_id ? String(record.task_id) : '');
+
+    if ((!record || !Array.isArray(record.reviews)) && supabaseSystem && numericTaskId) {
         try {
-            const settingKey = `live_sheet_${String(taskIdOrAppId).replace(/\D/g, '')}`;
+            const settingKey = `live_sheet_${numericTaskId}`;
             const { data } = await supabaseSystem
                 .from('app_settings')
                 .select('setting_value')
@@ -648,19 +767,58 @@ async function getCachedReviews(taskIdOrAppId, supabaseSystem = null) {
 
             if (data && data.setting_value) {
                 const parsed = JSON.parse(data.setting_value);
-                return parsed;
+                if (parsed) {
+                    record = parsed;
+                }
             }
         } catch (_) {}
     }
 
-    return null;
+    if (!record) return null;
+
+    // Google Sheet CSV fallback if reviews were not persisted in legacy app_settings records
+    const needsSheetHydration = !Array.isArray(record.reviews) || (record.reviews.length === 0 && (record.total_reviews || 0) > 0);
+    if (needsSheetHydration && record.sheet_url) {
+        const sheetReviews = await fetchReviewsFromGoogleSheet(record.sheet_url);
+        if (sheetReviews.length > 0) {
+            record.reviews = sheetReviews;
+            record.total_reviews = sheetReviews.length;
+
+            // Heal disk cache & DB so subsequent calls don't re-fetch Google Sheets
+            const latestCache = readCache();
+            latestCache[String(record.task_id || taskIdOrAppId)] = record;
+            if (record.app_id) latestCache[String(record.app_id)] = record;
+            writeCache(latestCache);
+
+            if (supabaseSystem && numericTaskId) {
+                try {
+                    await supabaseSystem.from('app_settings').upsert({
+                        setting_key: `live_sheet_${numericTaskId}`,
+                        setting_value: JSON.stringify({
+                            ...record,
+                            reviews: sheetReviews.slice(0, 2500),
+                            updated_at: new Date().toISOString()
+                        }),
+                        updated_at: new Date().toISOString()
+                    });
+                } catch (_) {}
+            }
+        } else if (!Array.isArray(record.reviews)) {
+            record.reviews = [];
+        }
+    }
+
+    return record;
 }
 
 module.exports = {
     getISTDateString,
+    normalizeISODate,
+    computeAppScrapeWindow,
     extractPackageId,
     scrapePlayStoreReviewsInline,
     saveStructuredExcelInline,
+    saveExtractedSheetRecord,
     processAllLiveAppsSequentially,
     getCurrentJobStatus,
     readHistory,
