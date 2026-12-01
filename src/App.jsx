@@ -22,6 +22,7 @@ import UsersManagement from './pages/UsersManagement';
 import UserView from './pages/UserView';
 import LiveListManagement from './pages/LiveListManagement';
 import AutomaticLiveList from './pages/AutomaticLiveList';
+import BulkAutomaticLiveList from './pages/BulkAutomaticLiveList';
 import ScanZone from './pages/ScanZone';
 import Notifications from './pages/Notifications';
 import Settings from './pages/Settings';
@@ -302,6 +303,7 @@ function App() {
                 <Route path="add-live" element={<LiveListManagement />} />
                 <Route path="automatic-live-list" element={<AutomaticLiveList />} />
                 <Route path="automatic_live_list" element={<AutomaticLiveList />} />
+                <Route path="bulk-live-list" element={<BulkAutomaticLiveList />} />
                 <Route path="live-list" element={<LiveListView />} />
                 <Route path="settings" element={<Settings />} />
                 <Route path="add-app" element={<AddApp />} />

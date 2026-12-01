@@ -9,6 +9,10 @@ import {
 } from '@mui/material';
 import { supabase } from '../supabaseClient';
 import { getApiBaseUrl, getApiHeaders } from '../utils/apiConfig';
+import {
+  matchMembersAgainstReviews,
+  syncAppLiveSubmissions
+} from '../utils/liveMatchingUtils';
 import Swal from 'sweetalert2';
 
 // Icons
@@ -32,89 +36,6 @@ import CloudDownloadIcon from '@mui/icons-material/CloudDownload';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import EditIcon from '@mui/icons-material/Edit';
 import CalendarMonthIcon from '@mui/icons-material/CalendarMonth';
-
-/**
- * Normalize Unicode/stylish fonts, diacritics, and punctuation while preserving letters/digits across scripts
- */
-function normalizeMatchText(str) {
-  if (!str) return '';
-  return String(str)
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-/**
- * Fuzzy Name Matcher: Computes similarity percentage between 0% and 100%
- */
-function calculateNameMatch(submittedName, playStoreName) {
-  if (!submittedName || !playStoreName) return 0;
-
-  const s1 = normalizeMatchText(submittedName);
-  const s2 = normalizeMatchText(playStoreName);
-
-  if (!s1 || !s2) return 0;
-  if (s1 === s2) return 100;
-
-  // Compact match ignoring spaces (e.g. "Subha Deep" vs "Subhadeep")
-  const c1 = s1.replace(/\s+/g, '');
-  const c2 = s2.replace(/\s+/g, '');
-  if (c1 === c2) return 99;
-
-  // Substring or contain match
-  if (c1.length > 2 && c2.length > 2) {
-    if (s1.includes(s2) || s2.includes(s1) || c1.includes(c2) || c2.includes(c1)) {
-      const ratio = Math.min(c1.length, c2.length) / Math.max(c1.length, c2.length);
-      return Math.round(85 + (ratio * 15));
-    }
-  }
-
-  // Token matching (supports single-character initials like "Rahul S" vs "Rahul Sharma")
-  const words1 = s1.split(' ').filter(Boolean);
-  const words2 = s2.split(' ').filter(Boolean);
-  if (words1.length > 0 && words2.length > 0) {
-    let matchedScore = 0;
-    for (const w1 of words1) {
-      if (words2.some(w2 => w2 === w1 || (w1.length > 2 && w2.includes(w1)) || (w2.length > 2 && w1.includes(w2)))) {
-        matchedScore += 1;
-      } else if (w1.length === 1 && words2.some(w2 => w2.startsWith(w1))) {
-        matchedScore += 0.85;
-      } else if (words2.some(w2 => w2.length === 1 && w1.startsWith(w2))) {
-        matchedScore += 0.85;
-      }
-    }
-    const tokenRatio = matchedScore / Math.max(words1.length, words2.length);
-    if (tokenRatio >= 0.8) return Math.min(98, Math.round(tokenRatio * 95));
-    if (tokenRatio >= 0.5) return Math.round(tokenRatio * 85);
-  }
-
-  // Levenshtein distance
-  const len1 = s1.length;
-  const len2 = s2.length;
-  if (Math.abs(len1 - len2) > 8) return 0;
-
-  const matrix = Array.from({ length: len1 + 1 }, () => Array(len2 + 1).fill(0));
-  for (let i = 0; i <= len1; i++) matrix[i][0] = i;
-  for (let j = 0; j <= len2; j++) matrix[0][j] = j;
-
-  for (let i = 1; i <= len1; i++) {
-    for (let j = 1; j <= len2; j++) {
-      const cost = s1[i - 1] === s2[j - 1] ? 0 : 1;
-      matrix[i][j] = Math.min(
-        matrix[i - 1][j] + 1,
-        matrix[i][j - 1] + 1,
-        matrix[i - 1][j - 1] + cost
-      );
-    }
-  }
-  const dist = matrix[len1][len2];
-  const maxLen = Math.max(len1, len2);
-  const score = Math.max(0, Math.round((1 - dist / maxLen) * 100));
-  return score >= 60 ? score : 0;
-}
 
 export default function AutomaticLiveList() {
   const theme = useTheme();
@@ -380,51 +301,16 @@ export default function AutomaticLiveList() {
    * Apply Matching Algorithm to members against Google Sheet Reviews
    */
   const applyMatchingWithSheet = (membersList, sheetInfo) => {
-    const playStoreReviews = sheetInfo?.reviews || [];
-    const autoMatchedIds = [];
+    const { updatedMembers, autoMatchedIds } = matchMembersAgainstReviews(
+      membersList,
+      sheetInfo?.reviews || [],
+      80
+    );
 
-    const updated = membersList.map(m => {
-      let bestScore = 0;
-      let matchedReview = null;
-
-      const subName = (m.submitted_username || '').trim();
-      const earnerName = (m.formatted_earner || '').split('(')[0].trim();
-
-      for (const rev of playStoreReviews) {
-        const pName = (rev.userName || '').trim();
-        const score1 = calculateNameMatch(subName, pName);
-        const score2 = calculateNameMatch(earnerName, pName);
-        const score = Math.max(score1, score2);
-
-        if (score > bestScore) {
-          bestScore = score;
-          matchedReview = rev;
-        }
-      }
-
-      const isLiveAlready = m.status === 'Live';
-      const isAutoMatched = bestScore >= 80;
-
-      if (isAutoMatched || isLiveAlready) {
-        autoMatchedIds.push(m.id);
-      }
-
-      return {
-        ...m,
-        matchScore: bestScore,
-        matchedReview: matchedReview,
-        isAutoMatched: isAutoMatched
-      };
-    });
-
-    setMembers(updated);
-    setSelectedIds([...new Set(autoMatchedIds)]);
-    if (autoMatchedIds.length > 0) {
-      setViewTab(0);
-    } else {
-      setViewTab(2);
-    }
-    return updated;
+    setMembers(updatedMembers);
+    setSelectedIds(autoMatchedIds);
+    setViewTab(autoMatchedIds.length > 0 ? 0 : 2);
+    return updatedMembers;
   };
 
   /**
@@ -602,102 +488,19 @@ export default function AutomaticLiveList() {
     fetchAppDetailsById(taskIdInput);
   };
 
-  // Economics calculation (identical to existing LiveListManagement)
-  const calculateMemberEconomics = (m, details = appDetails, desks = bulkerDesksList, acceptances = appAcceptancesList) => {
-    if (!details) return { userReward: 0, bulkerProfit: 0, shouldCreditUserWallet: false, shouldCreditBulkerWallet: false, bulkerCode: 'DIRECT', bulkerName: 'Direct' };
-
-    const normalizeId = (val) => String(val ?? '').trim();
-    const getShortBulkerCode = (id) => normalizeId(id).replace(/^NOVAIRA\/BULKER\//i, '').toUpperCase();
-
-    const isPratik1 = (id) => {
-      const short = getShortBulkerCode(id);
-      return short === 'PRATIK1' || normalizeId(id).toUpperCase().includes('PRATIK1');
-    };
-
-    const rawBulkerId = m.bulker_id;
-    const shortCode = getShortBulkerCode(rawBulkerId);
-
-    const bulkerDesk = (desks || []).find(b => {
-      const dbShort = getShortBulkerCode(b.bulker_id);
-      return dbShort === shortCode || normalizeId(b.bulker_id).toLowerCase() === normalizeId(rawBulkerId).toLowerCase();
-    });
-
-    const fullBulkerId = bulkerDesk?.bulker_id || (rawBulkerId ? (rawBulkerId.includes('NOVAIRA/BULKER/') ? rawBulkerId : `NOVAIRA/BULKER/${rawBulkerId}`) : null);
-    const bulkerCode = getShortBulkerCode(fullBulkerId || rawBulkerId) || 'DIRECT';
-    const bulkerName = bulkerDesk?.full_name || m.bulker_full_name || bulkerCode;
-
-    const isPratik = isPratik1(rawBulkerId) || isPratik1(fullBulkerId);
-
-    const acceptance = (acceptances || []).find(a => {
-      const aShort = getShortBulkerCode(a.bulker_id);
-      return aShort === shortCode || normalizeId(a.bulker_id).toLowerCase() === normalizeId(rawBulkerId).toLowerCase();
-    });
-
-    const assignedList = details.assignedBulkersList || [];
-    const bulkerAssignment = assignedList.find(b => getShortBulkerCode(b.bulker_id) === shortCode);
-
-    let bulkerAssignedAmount = 0;
-    if (acceptance && acceptance.assigned_amount && !isNaN(parseFloat(acceptance.assigned_amount))) {
-      bulkerAssignedAmount = parseFloat(acceptance.assigned_amount);
-    } else if (bulkerAssignment && bulkerAssignment.amount && !isNaN(parseFloat(bulkerAssignment.amount))) {
-      bulkerAssignedAmount = parseFloat(bulkerAssignment.amount);
-    } else {
-      bulkerAssignedAmount = details.rawMemberReward || 0;
-    }
-
-    let userReward = 0;
-    let bulkerProfit = 0;
-    let shouldCreditUserWallet = false;
-    let shouldCreditBulkerWallet = false;
-
-    if (isPratik) {
-      userReward = 8.00;
-      bulkerProfit = Math.max(0, bulkerAssignedAmount - 8.00);
-      shouldCreditUserWallet = true;
-      shouldCreditBulkerWallet = bulkerProfit > 0;
-    } else {
-      const deskAccountType = String(bulkerDesk?.account_type || '').trim().toLowerCase();
-      if (deskAccountType === 'wallet system') {
-        userReward = 8.00;
-        bulkerProfit = Math.max(0, bulkerAssignedAmount - 8.00);
-        shouldCreditUserWallet = true;
-        shouldCreditBulkerWallet = bulkerProfit > 0;
-      } else {
-        userReward = 0;
-        bulkerProfit = bulkerAssignedAmount;
-        shouldCreditUserWallet = false;
-        shouldCreditBulkerWallet = bulkerProfit > 0;
-      }
-    }
-
-    return {
-      userReward,
-      bulkerProfit,
-      fullBulkerId,
-      shouldCreditUserWallet,
-      shouldCreditBulkerWallet,
-      bulkerCode,
-      bulkerName
-    };
-  };
-
   // Filtered members by search query and active view tab
   const filteredMembers = useMemo(() => {
     let list = members;
 
-    // View tab filtering
     if (viewTab === 0) {
-      // Auto Matched (>=80%)
       list = list.filter(m => (m.matchScore || 0) >= 80);
     } else if (viewTab === 1) {
-      // Unmatched or Partial Match (<80%)
       list = list.filter(m => (m.matchScore || 0) < 80);
     }
 
-    // Search query
     const q = searchQuery.trim().toLowerCase();
     if (q) {
-      list = list.filter(m => 
+      list = list.filter(m =>
         (m.submitted_username && m.submitted_username.toLowerCase().includes(q)) ||
         (m.formatted_earner && m.formatted_earner.toLowerCase().includes(q)) ||
         (m.formatted_bulker && m.formatted_bulker.toLowerCase().includes(q)) ||
@@ -705,7 +508,6 @@ export default function AutomaticLiveList() {
       );
     }
 
-    // Sort by match score descending (100% to 0%)
     return [...list].sort((a, b) => (b.matchScore || 0) - (a.matchScore || 0));
   }, [members, viewTab, searchQuery]);
 
@@ -781,135 +583,26 @@ export default function AutomaticLiveList() {
     if (!appDetails) return;
     setSaving(true);
     try {
-      const toMarkLive = members.filter(m => selectedIds.includes(m.id) && m.status !== 'Live');
-      const toMarkNotLive = members.filter(m => !selectedIds.includes(m.id) && m.status !== 'Not Live');
+      const outcome = await syncAppLiveSubmissions({
+        supabase,
+        appDetails,
+        members,
+        selectedIds,
+        desks: bulkerDesksList,
+        acceptances: appAcceptancesList,
+        getApiBaseUrl,
+        getApiHeaders
+      });
 
-      if (toMarkLive.length === 0 && toMarkNotLive.length === 0) {
+      if (outcome.noChanges) {
         setSnack({ open: true, message: 'No status changes to commit.', severity: 'info' });
         setSaving(false);
         return;
       }
 
-      // Mark Live
-      if (toMarkLive.length > 0) {
-        const { error: updateErr } = await supabase
-          .from('review_submit_data')
-          .update({ status: 'Live' })
-          .in('id', toMarkLive.map(m => m.id));
-        if (updateErr) throw updateErr;
-
-        const generateTrxId = () => {
-          const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-          let res = '';
-          for (let i = 0; i < 16; i++) res += chars.charAt(Math.floor(Math.random() * chars.length));
-          return res;
-        };
-
-        const normalizeId = (v) => String(v ?? '').trim();
-        const allSelectedEarnersArr = members
-          .filter(m => selectedIds.includes(m.id))
-          .map(m => normalizeId(m.earner_id))
-          .filter(Boolean);
-
-        const { data: liveProfiles = [] } = await supabase
-          .from('profiles')
-          .select('earner_id, referral_code, bulker_id, fcm_token')
-          .in('earner_id', allSelectedEarnersArr);
-
-        const { data: existingTxns } = await supabase
-          .from('individual_wallet_transactions')
-          .select('earner_id, description')
-          .eq('app_id', appDetails.id);
-
-        const existingDescriptions = new Set((existingTxns || []).map(t => t.description));
-        const existingEarnersReward = new Set((existingTxns || [])
-          .filter(t => t.description && t.description.startsWith('Reward for Task ID'))
-          .map(t => t.earner_id)
-        );
-
-        const profileByEarner = Object.fromEntries((liveProfiles || []).map(p => [normalizeId(p.earner_id), p]));
-        const walletTransactions = [];
-        const primaryNotifications = [];
-
-        toMarkLive.forEach(m => {
-          const normEarnerId = normalizeId(m.earner_id);
-          const earnerProfile = profileByEarner[normEarnerId];
-          const eco = calculateMemberEconomics(m);
-
-          if (eco.shouldCreditUserWallet && eco.userReward > 0) {
-            if (!existingEarnersReward.has(normEarnerId)) {
-              walletTransactions.push({
-                transaction_id: generateTrxId(),
-                earner_id: normEarnerId,
-                app_id: appDetails.id,
-                amount: eco.userReward,
-                transaction_type: 'Credit',
-                description: `Reward for Task ID ${appDetails.taskId}: ${appDetails.name}`,
-                status: 'Completed'
-              });
-
-              primaryNotifications.push({
-                earner_id: normEarnerId,
-                fcm_token: earnerProfile?.fcm_token || null,
-                title: 'Wallet Credited',
-                body: `You received Rs. ${eco.userReward} for completing ${appDetails.name}.`,
-                type: 'wallet'
-              });
-            }
-          }
-
-          if (eco.shouldCreditBulkerWallet && eco.fullBulkerId && eco.bulkerProfit > 0) {
-            const bulkerDesc = `Bulker Reward for Task ID ${appDetails.taskId}: ${appDetails.name} (${normEarnerId})`;
-            if (!existingDescriptions.has(bulkerDesc)) {
-              walletTransactions.push({
-                transaction_id: generateTrxId(),
-                earner_id: eco.fullBulkerId,
-                app_id: appDetails.id,
-                amount: eco.bulkerProfit,
-                transaction_type: 'Credit',
-                description: bulkerDesc,
-                status: 'Completed'
-              });
-              existingDescriptions.add(bulkerDesc);
-            }
-          }
-        });
-
-        if (walletTransactions.length > 0) {
-          const { error: wErr } = await supabase.from('individual_wallet_transactions').insert(walletTransactions);
-          if (wErr) throw wErr;
-
-          if (primaryNotifications.length > 0) {
-            const baseUrl = getApiBaseUrl();
-            Promise.all(primaryNotifications.map(notif => 
-              fetch(`${baseUrl}/api/send-notification`, {
-                method: 'POST',
-                headers: getApiHeaders(),
-                body: JSON.stringify(notif)
-              }).catch(e => console.warn(e))
-            )).catch(() => {});
-          }
-        }
-      }
-
-      // Mark Not Live
-      if (toMarkNotLive.length > 0) {
-        await supabase
-          .from('review_submit_data')
-          .update({ status: 'Not Live' })
-          .in('id', toMarkNotLive.map(m => m.id));
-
-        const revertEarnerIds = toMarkNotLive.map(m => m.earner_id);
-        await supabase
-          .from('individual_wallet_transactions')
-          .delete()
-          .eq('app_id', appDetails.id)
-          .in('earner_id', revertEarnerIds);
-      }
-
       Swal.fire({
         title: 'Live List Synchronized!',
-        text: `Successfully updated: ${toMarkLive.length} confirmed Live, ${toMarkNotLive.length} marked Not Live.`,
+        text: `Successfully updated: ${outcome.markedLive} confirmed Live, ${outcome.markedNotLive} marked Not Live.`,
         icon: 'success',
         confirmButtonColor: '#10b981',
         background: isDark ? '#0f172a' : '#fff',
@@ -942,6 +635,16 @@ export default function AutomaticLiveList() {
               size="small" 
               sx={{ bgcolor: '#8b5cf6', color: '#fff', fontWeight: 'bold' }} 
             />
+            <Button
+              size="small"
+              variant="outlined"
+              component="a"
+              href="#/bulk-live-list"
+              startIcon={<DoneAllIcon />}
+              sx={{ borderColor: '#10b981', color: '#10b981', fontWeight: 'bold', borderRadius: 1, ml: 1 }}
+            >
+              Bulk Submit All Pending
+            </Button>
           </Box>
           <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
             Play Store reviews are matched from 100% down to 0% against user submissions with auto-selection.

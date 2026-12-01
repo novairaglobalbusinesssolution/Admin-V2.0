@@ -1865,6 +1865,37 @@ app.get('/api/live-sheets/app/:taskId', async (req, res) => {
     }
 });
 
+// Batch lookup Google Sheet info & reviews for multiple tasks (used by Bulk Automatic Live List)
+app.post('/api/live-sheets/apps-batch', async (req, res) => {
+    try {
+        const rawIds = Array.isArray(req.body?.taskIds) ? req.body.taskIds : [];
+        const uniqueIds = [...new Set(rawIds.map(id => String(id).trim()).filter(Boolean))];
+        const resultsMap = {};
+
+        const chunkSize = 5;
+        for (let i = 0; i < uniqueIds.length; i += chunkSize) {
+            const chunk = uniqueIds.slice(i, i + chunkSize);
+            const entries = await Promise.all(
+                chunk.map(async (tid) => {
+                    try {
+                        const cached = await liveSheetsService.getCachedReviews(tid, supabaseSystem);
+                        return [tid, cached || null];
+                    } catch (_) {
+                        return [tid, null];
+                    }
+                })
+            );
+            entries.forEach(([tid, val]) => {
+                resultsMap[tid] = val;
+            });
+        }
+
+        res.json({ status: 'success', total: uniqueIds.length, data: resultsMap });
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+
 // Single app on-demand extraction
 app.post('/api/live-sheets/manual-extract/:taskId', async (req, res) => {
     try {

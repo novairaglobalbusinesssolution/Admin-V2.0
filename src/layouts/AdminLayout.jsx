@@ -27,6 +27,7 @@ import ForumIcon from '@mui/icons-material/Forum';
 import RateReviewIcon from '@mui/icons-material/RateReview';
 import TimelineIcon from '@mui/icons-material/Timeline';
 import PlaylistAddCheckIcon from '@mui/icons-material/PlaylistAddCheck';
+import DoneAllIcon from '@mui/icons-material/DoneAll';
 import ViewListIcon from '@mui/icons-material/ViewList';
 import ArrowBackIosNewIcon from '@mui/icons-material/ArrowBackIosNew';
 import ArrowForwardIosIcon from '@mui/icons-material/ArrowForwardIos';
@@ -217,6 +218,7 @@ export default function AdminLayout() {
   const liveListItems = [
     { text: 'Add Verification', icon: <PlaylistAddCheckIcon fontSize="small" />, color: '#10b981', path: '/add-live' },
     { text: 'Automatic Live List', icon: <AutoAwesomeIcon fontSize="small" />, color: '#8b5cf6', path: '/automatic-live-list' },
+    { text: 'Bulk Auto Live List', icon: <DoneAllIcon fontSize="small" />, color: '#10b981', path: '/bulk-live-list' },
     { text: 'Verification List', icon: <ViewListIcon fontSize="small" />, color: '#3b82f6', path: '/live-list' },
   ];
 
