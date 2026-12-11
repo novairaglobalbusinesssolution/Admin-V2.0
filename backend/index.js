@@ -1120,6 +1120,40 @@ app.post('/api/send-bulk-live-checking', apiAuth, async (req, res) => {
 
 
 // ----------------------------------------------------
+// EXPIRED TASK RESERVATION POOL SWEEP (Every 1 minute)
+// Automatically returns unsubmitted comments held > 1 hour back to 'active' public pool
+// ----------------------------------------------------
+const TASK_HOLD_DURATION_MS = 60 * 60 * 1000;
+
+async function releaseExpiredCommentReservations() {
+    try {
+        const cutoffIso = new Date(Date.now() - TASK_HOLD_DURATION_MS).toISOString();
+        const { data, error } = await supabaseWork
+            .from('app_comments')
+            .update({
+                status: 'active',
+                assigned_user_id: null,
+                taken_at: null,
+                user_device_ip: null,
+                user_fingerprint: null
+            })
+            .eq('status', 'taken')
+            .is('submitted_at', null)
+            .lt('taken_at', cutoffIso)
+            .select('id');
+
+        if (!error && data && data.length > 0) {
+            console.log(`[POOL-SWEEP] Returned ${data.length} expired (>1h) comment(s) to public pool.`);
+        }
+    } catch (e) {
+        console.error('[POOL-SWEEP] Error:', e.message);
+    }
+}
+
+setInterval(releaseExpiredCommentReservations, 60000);
+releaseExpiredCommentReservations();
+
+// ----------------------------------------------------
 // AUTOMATED CRON JOB (Checks every 1 minute)
 // ----------------------------------------------------
 let isEmailSentToday = false;
