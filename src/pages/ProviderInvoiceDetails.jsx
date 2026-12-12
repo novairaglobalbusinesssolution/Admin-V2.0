@@ -36,6 +36,7 @@ import {
   formatMonthTitle,
   getAppMonthKey
 } from '../utils/providerPaymentCalculations';
+import { invalidateProviderFinancesCache } from '../utils/providerFinancesCache';
 
 export default function ProviderInvoiceDetails() {
   const theme = useTheme();
@@ -60,6 +61,7 @@ export default function ProviderInvoiceDetails() {
   const [payUtr, setPayUtr] = useState('');
   const [payNote, setPayNote] = useState('');
   const [syncToCompanyFund, setSyncToCompanyFund] = useState(true);
+  const [markFullyPaidWithCutoff, setMarkFullyPaidWithCutoff] = useState(false);
   const [paying, setPaying] = useState(false);
 
   const [toast, setToast] = useState({ open: false, type: 'success', title: '', message: '' });
@@ -265,11 +267,25 @@ export default function ProviderInvoiceDetails() {
     return matchedPaymentTransactions.reduce((acc, tx) => acc + (parseFloat(tx.amount) || 0), 0);
   }, [matchedPaymentTransactions]);
 
+  const totalCutOffAmount = useMemo(() => {
+    return matchedPaymentTransactions.reduce(
+      (acc, tx) => acc + (parseFloat(tx.payout_details?.cut_off_amount || tx.metadata?.cut_off_amount) || 0),
+      0
+    );
+  }, [matchedPaymentTransactions]);
+
   const grossTotal = currentMonthData.grossTotal || 0;
-  const remainingBalance = Math.max(0, grossTotal - totalPaidAmount);
+  const remainingBalance = Math.max(0, grossTotal - totalPaidAmount - totalCutOffAmount);
   const isFullyPaid = grossTotal > 0 && remainingBalance <= 0.01;
-  const isPartiallyPaid = totalPaidAmount > 0 && remainingBalance > 0.01;
-  const isUnpaid = totalPaidAmount === 0;
+  const isPartiallyPaid = (totalPaidAmount > 0 || totalCutOffAmount > 0) && remainingBalance > 0.01;
+  const isUnpaid = totalPaidAmount === 0 && totalCutOffAmount === 0;
+
+  // Live preview of optional cut-off / deduction inside settle modal
+  const enteredPayAmount = parseFloat(payAmount) || 0;
+  const potentialCutoff =
+    enteredPayAmount > 0 && enteredPayAmount < remainingBalance - 0.01
+      ? Number((remainingBalance - enteredPayAmount).toFixed(2))
+      : 0;
 
   const activePaymentStatus = isFullyPaid ? 'PAID' : isPartiallyPaid ? 'PARTIAL' : 'PENDING';
 
@@ -302,6 +318,7 @@ export default function ProviderInvoiceDetails() {
         : `Settlement for ${formatMonthTitle(selectedMonth)} provider invoice (${invoiceNumber})`
     );
     setSyncToCompanyFund(true);
+    setMarkFullyPaidWithCutoff(false);
     setPayModalOpen(true);
   };
 
@@ -311,6 +328,11 @@ export default function ProviderInvoiceDetails() {
       showToast('warning', 'Invalid Amount', 'Please enter a valid payout amount.');
       return;
     }
+
+    const appliedCutOff =
+      markFullyPaidWithCutoff && numAmt < remainingBalance - 0.01
+        ? Number((remainingBalance - numAmt).toFixed(2))
+        : 0;
 
     setPaying(true);
     try {
@@ -327,31 +349,72 @@ export default function ProviderInvoiceDetails() {
         payment_method: payMethod,
         utr_number: payUtr || null,
         synced_to_company_fund: Boolean(syncToCompanyFund),
+        cut_off_amount: appliedCutOff,
+        is_cutoff_settlement: appliedCutOff > 0,
+        settled_in_full: appliedCutOff > 0 || numAmt >= remainingBalance - 0.01,
         processed_by: 'Admin Treasury Desk'
       };
+
+      const baseDescription = payNote || `Provider invoice settlement for ${formatMonthTitle(selectedMonth)}`;
+      const finalDescription =
+        appliedCutOff > 0
+          ? `${baseDescription} [Cut-off: ₹${appliedCutOff.toFixed(2)} — Settled in Full]`
+          : baseDescription;
 
       const walletPayload = {
         transaction_id: generatedTrxId,
         earner_id: providerCode,
         amount: numAmt,
         transaction_type: 'Debit',
-        description: payNote || `Provider invoice settlement for ${formatMonthTitle(selectedMonth)}`,
+        description: finalDescription,
         status: 'Completed',
         utr_id: payUtr || null,
         payout_details: payoutDetails,
-        sync_to_company_fund: Boolean(syncToCompanyFund)
+        // Disable DB trigger copy (which always copies as Debit / individual_wallet)
+        // We manually log provider settlements as Credit in company_fund_transactions below.
+        sync_to_company_fund: false
       };
 
-      const { error: wErr } = await supabase
+      const { data: insertedWallet, error: wErr } = await supabase
         .from('individual_wallet_transactions')
-        .insert(walletPayload);
+        .insert(walletPayload)
+        .select('id')
+        .single();
 
       if (wErr) {
         console.error('Transaction insert error:', wErr);
         throw wErr;
       }
 
-      if (!syncToCompanyFund) {
+      if (syncToCompanyFund) {
+        const companyFundPayload = {
+          transaction_id: generatedTrxId,
+          transaction_type: 'Credit',
+          amount: numAmt,
+          reference_type: 'provider',
+          reference_id: invoiceNumber,
+          party_type: 'provider',
+          party_id: providerCode,
+          description: finalDescription,
+          status: 'Completed',
+          related_transaction_id: insertedWallet?.id || null,
+          metadata: {
+            ...payoutDetails,
+            utr_id: payUtr || null,
+            source_table: 'individual_wallet_transactions',
+            source: 'provider_invoice'
+          }
+        };
+
+        const { error: cfErr } = await supabase
+          .from('company_fund_transactions')
+          .upsert(companyFundPayload, { onConflict: 'transaction_id' });
+
+        if (cfErr) {
+          console.error('Company fund Credit sync error:', cfErr);
+          throw new Error(`Payment recorded in provider ledger, but failed to sync Credit to Company Fund: ${cfErr.message}`);
+        }
+      } else {
         await supabase
           .from('company_fund_transactions')
           .delete()
@@ -361,10 +424,11 @@ export default function ProviderInvoiceDetails() {
       setPayModalOpen(false);
       showToast(
         'success',
-        'Payment Recorded!',
-        `Provider invoice ${invoiceNumber} settled with ₹${numAmt.toFixed(2)}${syncToCompanyFund ? ' (Synced to Company Fund)' : ''}.`
+        appliedCutOff > 0 ? 'Invoice Settled in Full!' : 'Payment Recorded!',
+        `Provider invoice ${invoiceNumber} settled with ₹${numAmt.toFixed(2)}${appliedCutOff > 0 ? ` + ₹${appliedCutOff.toFixed(2)} cut-off` : ''}${syncToCompanyFund ? ' (Credited to Company Fund)' : ''}.`
       );
 
+      invalidateProviderFinancesCache();
       await fetchProviderAndBilling();
     } catch (err) {
       console.error('Payment error:', err);
@@ -540,11 +604,13 @@ export default function ProviderInvoiceDetails() {
       const finalY = doc.lastAutoTable.finalY + 6;
       const totalBoxWidth = 88;
       const totalBoxX = pageWidth - margin - totalBoxWidth;
+      const hasCutOff = totalCutOffAmount > 0.01;
+      const totalBoxHeight = hasCutOff ? 40 : 34;
 
       doc.setFillColor(241, 245, 249);
-      doc.roundedRect(totalBoxX, finalY, totalBoxWidth, 34, 2, 2, 'F');
+      doc.roundedRect(totalBoxX, finalY, totalBoxWidth, totalBoxHeight, 2, 2, 'F');
       doc.setDrawColor(203, 213, 225);
-      doc.roundedRect(totalBoxX, finalY, totalBoxWidth, 34, 2, 2, 'S');
+      doc.roundedRect(totalBoxX, finalY, totalBoxWidth, totalBoxHeight, 2, 2, 'S');
 
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(7.5);
@@ -564,15 +630,25 @@ export default function ProviderInvoiceDetails() {
       doc.setFont('helvetica', 'bold');
       doc.text(`- ₹${totalPaidAmount.toFixed(2)}`, totalBoxX + totalBoxWidth - 4, finalY + 18, { align: 'right' });
 
+      let nextY = finalY + 22;
+      if (hasCutOff) {
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(217, 119, 6);
+        doc.text('Cut-off / Deduction:', totalBoxX + 4, finalY + 24);
+        doc.setFont('helvetica', 'bold');
+        doc.text(`- ₹${totalCutOffAmount.toFixed(2)}`, totalBoxX + totalBoxWidth - 4, finalY + 24, { align: 'right' });
+        nextY = finalY + 28;
+      }
+
       doc.setDrawColor(203, 213, 225);
-      doc.line(totalBoxX + 4, finalY + 22, totalBoxX + totalBoxWidth - 4, finalY + 22);
+      doc.line(totalBoxX + 4, nextY, totalBoxX + totalBoxWidth - 4, nextY);
 
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8.5);
       doc.setTextColor(remainingBalance > 0.01 ? 220 : 15, remainingBalance > 0.01 ? 38 : 157, remainingBalance > 0.01 ? 38 : 114);
-      doc.text(remainingBalance > 0.01 ? 'OUTSTANDING DUE:' : 'NET BALANCE DUE:', totalBoxX + 4, finalY + 28);
+      doc.text(remainingBalance > 0.01 ? 'OUTSTANDING DUE:' : 'NET BALANCE DUE:', totalBoxX + 4, nextY + 6);
       doc.setFontSize(10.5);
-      doc.text(`₹${remainingBalance.toFixed(2)}`, totalBoxX + totalBoxWidth - 4, finalY + 28, { align: 'right' });
+      doc.text(`₹${remainingBalance.toFixed(2)}`, totalBoxX + totalBoxWidth - 4, nextY + 6, { align: 'right' });
 
       // Save PDF file
       const fileName = `Novaira_Provider_Invoice_${cleanProviderCode}_${selectedMonth || 'Statement'}.pdf`;
@@ -969,6 +1045,7 @@ export default function ProviderInvoiceDetails() {
             </Typography>
             <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.6 }}>
               {matchedPaymentTransactions.length} settlement transaction(s) recorded
+              {totalCutOffAmount > 0.01 ? ` • ${formatINR(totalCutOffAmount)} cut-off` : ''}
             </Typography>
           </Paper>
         </Grid>
@@ -1400,6 +1477,17 @@ export default function ProviderInvoiceDetails() {
               </Typography>
             </Box>
 
+            {totalCutOffAmount > 0.01 && (
+              <Box sx={{ display: 'flex', justifyContent: 'space-between', py: 0.5 }}>
+                <Typography sx={{ fontSize: '0.82rem', color: '#d97706', fontWeight: 700 }}>
+                  Cut-off / Deduction Applied:
+                </Typography>
+                <Typography sx={{ fontSize: '0.92rem', fontWeight: 850, color: '#d97706' }}>
+                  - {formatINR(totalCutOffAmount)}
+                </Typography>
+              </Box>
+            )}
+
             <Divider sx={{ my: 1.2, borderColor: '#cbd5e1' }} />
 
             <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', py: 0.5 }}>
@@ -1482,14 +1570,19 @@ export default function ProviderInvoiceDetails() {
                     </TableCell>
                     <TableCell>
                       <Chip
-                        label={tx.sync_to_company_fund ? 'Synced' : 'Provider Only'}
+                        label={(tx.sync_to_company_fund || tx.payout_details?.synced_to_company_fund) ? 'Synced (Credit)' : 'Provider Only'}
                         size="small"
-                        color={tx.sync_to_company_fund ? 'success' : 'default'}
+                        color={(tx.sync_to_company_fund || tx.payout_details?.synced_to_company_fund) ? 'success' : 'default'}
                         sx={{ height: 20, fontSize: '0.68rem', fontWeight: 800 }}
                       />
                     </TableCell>
                     <TableCell align="right" sx={{ fontWeight: 900, color: '#10b981', fontSize: '0.88rem' }}>
                       {formatINR(tx.amount)}
+                      {Number(tx.payout_details?.cut_off_amount || tx.metadata?.cut_off_amount || 0) > 0.01 && (
+                        <Typography variant="caption" sx={{ display: 'block', color: '#d97706', fontWeight: 700, fontSize: '0.7rem' }}>
+                          Cut-off: {formatINR(tx.payout_details?.cut_off_amount || tx.metadata?.cut_off_amount)}
+                        </Typography>
+                      )}
                     </TableCell>
                   </TableRow>
                 ))}
@@ -1518,208 +1611,289 @@ export default function ProviderInvoiceDetails() {
             borderRadius: '24px',
             border: `1px solid ${theme.palette.divider}`,
             bgcolor: 'background.paper',
-            p: 1,
-            maxHeight: '94vh',
-            overflow: 'hidden'
+            p: 0,
+            width: 'min(940px, 96vw)',
+            maxWidth: 'none',
+            maxHeight: '92vh',
+            overflow: 'hidden',
+            boxShadow: theme.palette.mode === 'dark'
+              ? '0 24px 64px rgba(0,0,0,0.6)'
+              : '0 24px 64px rgba(15,23,42,0.18)'
           }
         }}
       >
         <DialogTitle
           sx={{
-            pb: 1,
-            pt: 1.5,
-            px: 2.5,
+            py: 2,
+            px: 3,
             fontWeight: 900,
-            fontSize: '1.15rem',
             display: 'flex',
             alignItems: 'center',
-            justifyContent: 'space-between'
+            justifyContent: 'space-between',
+            borderBottom: `1px solid ${theme.palette.divider}`,
+            bgcolor: theme.palette.mode === 'dark' ? 'rgba(30,41,59,0.55)' : '#f8fafc'
           }}
         >
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.2 }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.4 }}>
             <Box
               sx={{
-                width: 36,
-                height: 36,
-                borderRadius: '10px',
-                bgcolor: 'rgba(16, 185, 129, 0.15)',
+                width: 40,
+                height: 40,
+                borderRadius: '12px',
+                background: 'linear-gradient(135deg, rgba(16,185,129,0.22) 0%, rgba(5,150,105,0.12) 100%)',
+                border: '1px solid rgba(16,185,129,0.3)',
                 color: '#10b981',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center'
               }}
             >
-              <PaymentIcon fontSize="small" />
+              <PaymentIcon sx={{ fontSize: 20 }} />
             </Box>
             <Box>
-              <Typography variant="subtitle1" sx={{ fontWeight: 850, lineHeight: 1.2 }}>
+              <Typography variant="subtitle1" sx={{ fontWeight: 900, lineHeight: 1.2, letterSpacing: '-0.01em' }}>
                 Settle Provider Invoice
               </Typography>
-              <Typography variant="caption" color="text.secondary">
-                Verify invoice dues and record official disbursement transaction
+              <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.74rem' }}>
+                Verify invoice dues and record official settlement transaction
               </Typography>
             </Box>
           </Box>
 
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.2 }}>
             <Chip
               label={`CYCLE: ${formatMonthTitle(selectedMonth).toUpperCase()}`}
               size="small"
               sx={{
                 fontWeight: 800,
-                fontSize: '0.66rem',
-                bgcolor: 'rgba(37, 99, 235, 0.12)',
+                fontSize: '0.68rem',
+                letterSpacing: '0.04em',
+                bgcolor: 'rgba(37, 99, 235, 0.1)',
                 color: '#2563eb',
-                border: '1px solid rgba(37, 99, 235, 0.25)'
+                border: '1px solid rgba(37, 99, 235, 0.25)',
+                borderRadius: '8px'
               }}
             />
-            <IconButton size="small" onClick={() => !paying && setPayModalOpen(false)}>
+            <IconButton
+              size="small"
+              onClick={() => !paying && setPayModalOpen(false)}
+              sx={{
+                bgcolor: theme.palette.mode === 'dark' ? 'rgba(255,255,255,0.06)' : '#eef2f6',
+                '&:hover': { bgcolor: theme.palette.mode === 'dark' ? 'rgba(255,255,255,0.12)' : '#e2e8f0' }
+              }}
+            >
               <CloseIcon sx={{ fontSize: 18 }} />
             </IconButton>
           </Box>
         </DialogTitle>
 
-        <DialogContent sx={{ pt: '10px !important', px: 2.5, pb: 1.5, overflowY: 'auto' }}>
-          <Grid container spacing={2.5} alignItems="stretch">
+        <DialogContent sx={{ px: 3, pb: 3, pt: '28px !important', overflowY: 'auto' }}>
+          <Box
+            sx={{
+              display: 'grid',
+              gridTemplateColumns: { xs: '1fr', md: '340px minmax(0, 1fr)' },
+              gap: 3,
+              alignItems: 'stretch'
+            }}
+          >
             {/* LEFT COLUMN: AUDIT DOSSIER */}
-            <Grid item xs={12} md={5}>
+            <Box
+              sx={{
+                p: 2.4,
+                borderRadius: '20px',
+                border: '1px solid',
+                borderColor: theme.palette.mode === 'dark' ? 'rgba(59,130,246,0.28)' : 'rgba(37,99,235,0.18)',
+                background: theme.palette.mode === 'dark'
+                  ? 'linear-gradient(160deg, rgba(30,58,138,0.18) 0%, rgba(15,23,42,0.7) 100%)'
+                  : 'linear-gradient(160deg, #eff6ff 0%, #f8fafc 100%)',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+                gap: 2
+              }}
+            >
+              <Box>
+                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1.5 }}>
+                  <Typography
+                    variant="caption"
+                    sx={{
+                      fontWeight: 850,
+                      color: 'primary.main',
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.07em',
+                      fontSize: '0.68rem'
+                    }}
+                  >
+                    Invoice Audit Dossier
+                  </Typography>
+                  <Chip
+                    label={isFullyPaid ? 'FULLY PAID' : isPartiallyPaid ? 'PARTIAL DUE' : 'UNPAID'}
+                    size="small"
+                    color={isFullyPaid ? 'success' : isPartiallyPaid ? 'warning' : 'error'}
+                    sx={{ height: 20, fontSize: '0.62rem', fontWeight: 850, borderRadius: '6px' }}
+                  />
+                </Box>
+
+                {/* Copyable Invoice Number */}
+                <Box
+                  sx={{
+                    px: 1.4,
+                    py: 1.1,
+                    borderRadius: '12px',
+                    bgcolor: theme.palette.mode === 'dark' ? 'rgba(15,23,42,0.65)' : '#ffffff',
+                    border: `1px solid ${theme.palette.divider}`,
+                    mb: 2,
+                    cursor: 'pointer',
+                    transition: 'border-color 0.15s',
+                    '&:hover': { borderColor: 'primary.main' }
+                  }}
+                  onClick={() => copyToClipboard(invoiceNumber, 'Invoice Number')}
+                >
+                  <Typography variant="caption" color="text.secondary" sx={{ display: 'block', fontSize: '0.62rem', fontWeight: 750, letterSpacing: '0.05em' }}>
+                    INVOICE NUMBER
+                  </Typography>
+                  <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mt: 0.2 }}>
+                    <Typography sx={{ fontFamily: 'monospace', fontWeight: 850, fontSize: '0.82rem', color: 'primary.main' }}>
+                      #{invoiceNumber}
+                    </Typography>
+                    <ContentCopyIcon sx={{ fontSize: 13, color: 'text.secondary' }} />
+                  </Box>
+                </Box>
+
+                {/* Beneficiary Agency Profile */}
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.4, mb: 1.6 }}>
+                  <Avatar
+                    sx={{
+                      width: 42,
+                      height: 42,
+                      bgcolor: 'rgba(245, 158, 11, 0.16)',
+                      color: '#d97706',
+                      fontWeight: 900,
+                      border: '1px solid rgba(245, 158, 11, 0.3)'
+                    }}
+                  >
+                    {(provider.name || 'P').charAt(0).toUpperCase()}
+                  </Avatar>
+                  <Box sx={{ minWidth: 0 }}>
+                    <Typography variant="body2" sx={{ fontWeight: 900, lineHeight: 1.25 }} noWrap>
+                      {provider.name}
+                    </Typography>
+                    <Typography variant="caption" sx={{ fontFamily: 'monospace', color: 'text.secondary', fontWeight: 700, fontSize: '0.72rem' }}>
+                      {provider.provider_id}
+                    </Typography>
+                  </Box>
+                </Box>
+
+                <Stack spacing={0.8} sx={{ pl: 0.3 }}>
+                  {provider.phone && (
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.8 }}>
+                      <PhoneIcon sx={{ fontSize: 14, color: 'text.secondary' }} />
+                      <Typography variant="caption" sx={{ fontWeight: 700 }}>
+                        {provider.phone}
+                      </Typography>
+                    </Box>
+                  )}
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.8 }}>
+                    <VerifiedIcon sx={{ fontSize: 14, color: '#10b981' }} />
+                    <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 700 }}>
+                      {currentMonthData.liveCount} Deliverables &bull; {currentMonthApps.length} Campaigns
+                    </Typography>
+                  </Box>
+                </Stack>
+              </Box>
+
+              {/* Financial Summary Box */}
               <Box
                 sx={{
-                  height: '100%',
-                  p: 2.2,
-                  borderRadius: '20px',
-                  border: '1px solid',
-                  borderColor: theme.palette.mode === 'dark' ? 'rgba(37,99,235,0.25)' : 'rgba(37,99,235,0.2)',
-                  bgcolor: theme.palette.mode === 'dark' ? 'rgba(37,99,235,0.05)' : 'rgba(37,99,235,0.03)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  justifyContent: 'space-between',
-                  gap: 2
+                  p: 1.8,
+                  borderRadius: '14px',
+                  bgcolor: theme.palette.mode === 'dark' ? 'rgba(15,23,42,0.75)' : '#ffffff',
+                  border: `1px solid ${theme.palette.divider}`,
+                  boxShadow: theme.palette.mode === 'dark' ? 'none' : '0 4px 14px rgba(15,23,42,0.04)'
                 }}
               >
-                <Box>
-                  <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1.2 }}>
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 0.6 }}>
+                  <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>Total Invoiced</Typography>
+                  <Typography variant="caption" sx={{ fontWeight: 850 }}>{formatINR(grossTotal)}</Typography>
+                </Box>
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 0.6 }}>
+                  <Typography variant="caption" sx={{ color: '#10b981', fontWeight: 600 }}>Paid So Far</Typography>
+                  <Typography variant="caption" sx={{ fontWeight: 850, color: '#10b981' }}>− {formatINR(totalPaidAmount)}</Typography>
+                </Box>
+                {totalCutOffAmount > 0.01 && (
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 0.6 }}>
+                    <Typography variant="caption" sx={{ color: '#d97706', fontWeight: 600 }}>Cut-off Applied</Typography>
+                    <Typography variant="caption" sx={{ fontWeight: 850, color: '#d97706' }}>− {formatINR(totalCutOffAmount)}</Typography>
+                  </Box>
+                )}
+
+                <Divider sx={{ my: 1, borderColor: theme.palette.divider }} />
+
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Typography variant="body2" sx={{ fontWeight: 850, color: remainingBalance > 0.01 ? '#dc2626' : '#10b981' }}>
+                    Outstanding Due
+                  </Typography>
+                  <Typography variant="h6" sx={{ fontWeight: 900, letterSpacing: '-0.02em', color: remainingBalance > 0.01 ? '#dc2626' : '#10b981' }}>
+                    {formatINR(remainingBalance)}
+                  </Typography>
+                </Box>
+
+                {/* Live Settlement Preview */}
+                {enteredPayAmount > 0 && remainingBalance > 0.01 && (
+                  <Box
+                    sx={{
+                      mt: 1.2,
+                      px: 1.2,
+                      py: 0.7,
+                      borderRadius: '10px',
+                      bgcolor: (markFullyPaidWithCutoff && potentialCutoff > 0) || enteredPayAmount >= remainingBalance - 0.01
+                        ? 'rgba(16,185,129,0.1)'
+                        : 'rgba(245,158,11,0.1)',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center'
+                    }}
+                  >
+                    <Typography variant="caption" sx={{ fontWeight: 750, fontSize: '0.68rem', color: 'text.secondary' }}>
+                      After Settlement:
+                    </Typography>
                     <Typography
                       variant="caption"
                       sx={{
-                        fontWeight: 850,
-                        color: 'primary.main',
-                        textTransform: 'uppercase',
-                        letterSpacing: '0.06em',
-                        fontSize: '0.7rem'
+                        fontWeight: 900,
+                        fontSize: '0.72rem',
+                        color: (markFullyPaidWithCutoff && potentialCutoff > 0) || enteredPayAmount >= remainingBalance - 0.01
+                          ? '#059669'
+                          : '#d97706'
                       }}
                     >
-                      INVOICE AUDIT DOSSIER
-                    </Typography>
-                    <Chip
-                      label={isFullyPaid ? 'FULLY PAID' : isPartiallyPaid ? 'PARTIAL DUE' : 'AWAITING PAYMENT'}
-                      size="small"
-                      color={isFullyPaid ? 'success' : isPartiallyPaid ? 'warning' : 'default'}
-                      sx={{ height: 20, fontSize: '0.64rem', fontWeight: 800 }}
-                    />
-                  </Box>
-
-                  <Box
-                    sx={{
-                      p: 1.2,
-                      borderRadius: '10px',
-                      bgcolor: theme.palette.mode === 'dark' ? 'rgba(255,255,255,0.04)' : '#ffffff',
-                      border: `1px solid ${theme.palette.divider}`,
-                      mb: 1.8,
-                      cursor: 'pointer',
-                      '&:hover': { borderColor: 'primary.main' }
-                    }}
-                    onClick={() => copyToClipboard(invoiceNumber, 'Invoice Number')}
-                  >
-                    <Typography variant="caption" color="text.secondary" sx={{ display: 'block', fontSize: '0.66rem' }}>
-                      INVOICE NUMBER
-                    </Typography>
-                    <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                      <Typography sx={{ fontFamily: 'monospace', fontWeight: 800, fontSize: '0.82rem', color: 'primary.main' }}>
-                        #{invoiceNumber}
-                      </Typography>
-                      <ContentCopyIcon sx={{ fontSize: 13, color: 'text.secondary' }} />
-                    </Box>
-                  </Box>
-
-                  <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-                    <Box>
-                      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', fontSize: '0.66rem' }}>
-                        BENEFICIARY AGENCY
-                      </Typography>
-                      <Typography variant="body2" sx={{ fontWeight: 850 }}>
-                        {provider.name}
-                      </Typography>
-                      <Typography variant="caption" sx={{ fontFamily: 'monospace', color: 'text.secondary', fontWeight: 700 }}>
-                        {provider.provider_id}
-                      </Typography>
-                    </Box>
-
-                    {provider.phone && (
-                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.6 }}>
-                        <PhoneIcon sx={{ fontSize: 13, color: 'text.secondary' }} />
-                        <Typography variant="caption" sx={{ fontWeight: 700 }}>
-                          {provider.phone}
-                        </Typography>
-                      </Box>
-                    )}
-
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.6 }}>
-                      <VerifiedIcon sx={{ fontSize: 13, color: '#10b981' }} />
-                      <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 700 }}>
-                        {currentMonthData.liveCount} Deliverables &bull; {currentMonthApps.length} Campaigns
-                      </Typography>
-                    </Box>
-                  </Box>
-                </Box>
-
-                <Box
-                  sx={{
-                    p: 1.8,
-                    borderRadius: '14px',
-                    bgcolor: theme.palette.mode === 'dark' ? 'rgba(15,23,42,0.6)' : '#ffffff',
-                    border: `1px solid ${theme.palette.divider}`
-                  }}
-                >
-                  <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 0.5 }}>
-                    <Typography variant="caption" color="text.secondary">Total Invoiced:</Typography>
-                    <Typography variant="caption" sx={{ fontWeight: 800 }}>{formatINR(grossTotal)}</Typography>
-                  </Box>
-                  <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 0.8 }}>
-                    <Typography variant="caption" sx={{ color: '#10b981' }}>Disbursed So Far:</Typography>
-                    <Typography variant="caption" sx={{ fontWeight: 800, color: '#10b981' }}>- {formatINR(totalPaidAmount)}</Typography>
-                  </Box>
-                  <Divider sx={{ my: 0.8, borderColor: theme.palette.divider }} />
-                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <Typography variant="body2" sx={{ fontWeight: 900, color: remainingBalance > 0.01 ? '#dc2626' : '#10b981' }}>
-                      Outstanding Due:
-                    </Typography>
-                    <Typography variant="h6" sx={{ fontWeight: 900, color: remainingBalance > 0.01 ? '#dc2626' : '#10b981' }}>
-                      {formatINR(remainingBalance)}
+                      {(markFullyPaidWithCutoff && potentialCutoff > 0) || enteredPayAmount >= remainingBalance - 0.01
+                        ? '₹0.00 (FULLY PAID)'
+                        : `${formatINR(Math.max(0, remainingBalance - enteredPayAmount))} Due`}
                     </Typography>
                   </Box>
-                </Box>
+                )}
               </Box>
-            </Grid>
+            </Box>
 
-            {/* RIGHT COLUMN: DISBURSEMENT CONTROLS */}
-            <Grid item xs={12} md={7}>
-              <Stack spacing={1.8} sx={{ height: '100%', justifyContent: 'space-between' }}>
-                <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.6 }}>
-                  {/* Payout Amount */}
-                  <TextField
-                    label="Disbursement / Payout Amount (INR)"
-                    type="number"
-                    fullWidth
-                    size="small"
-                    value={payAmount}
-                    onChange={(e) => setPayAmount(e.target.value)}
-                    helperText={
-                      remainingBalance > 0
-                        ? `Net pending balance: ${formatINR(remainingBalance)}`
-                        : 'Invoice is already settled in full'
-                    }
-                    InputProps={{
+            {/* RIGHT COLUMN: SETTLEMENT CONTROLS */}
+            <Box sx={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 2, minWidth: 0 }}>
+              <Stack spacing={1.8}>
+                {/* Payout Amount */}
+                <TextField
+                  label="Received / Settlement Amount (INR)"
+                  type="number"
+                  fullWidth
+                  size="small"
+                  value={payAmount}
+                  onChange={(e) => setPayAmount(e.target.value)}
+                  helperText={
+                    remainingBalance > 0
+                      ? `Pending balance: ${formatINR(remainingBalance)}${potentialCutoff > 0 ? ` • Cut-off diff: ${formatINR(potentialCutoff)}` : ''}`
+                      : 'Invoice is already settled in full'
+                  }
+                  slotProps={{
+                    input: {
                       startAdornment: <InputAdornment position="start">₹</InputAdornment>,
                       endAdornment: (
                         <Button
@@ -1730,23 +1904,32 @@ export default function ProviderInvoiceDetails() {
                             textTransform: 'none',
                             fontWeight: 800,
                             fontSize: '0.72rem',
-                            py: 0.2,
-                            px: 1,
+                            py: 0.25,
+                            px: 1.1,
                             minWidth: 'auto',
+                            whiteSpace: 'nowrap',
                             borderRadius: '8px'
                           }}
                         >
                           Full Balance
                         </Button>
                       )
-                    }}
-                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '14px' } }}
-                  />
+                    }
+                  }}
+                  sx={{ '& .MuiOutlinedInput-root': { borderRadius: '14px' } }}
+                />
 
-                  {/* Disbursement Channel */}
+                {/* Channel & UTR Side-by-Side */}
+                <Box
+                  sx={{
+                    display: 'grid',
+                    gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' },
+                    gap: 1.6
+                  }}
+                >
                   <TextField
                     select
-                    label="Disbursement Channel / Method"
+                    label="Payment Channel / Method"
                     fullWidth
                     size="small"
                     value={payMethod}
@@ -1759,111 +1942,164 @@ export default function ProviderInvoiceDetails() {
                     <MenuItem value="WALLET_TRANSFER">Novaira Pay Partner Wallet</MenuItem>
                   </TextField>
 
-                  {/* Bank UTR */}
                   <TextField
-                    label="Bank UTR / Transaction Reference Number"
+                    label="Bank UTR / Reference No."
                     fullWidth
                     size="small"
                     value={payUtr}
                     onChange={(e) => setPayUtr(e.target.value)}
                     placeholder="e.g. UTR982348123"
-                    InputProps={{
-                      endAdornment: (
-                        <Button
-                          size="small"
-                          onClick={() => setPayUtr(`UTR-${Date.now().toString().slice(-6)}`)}
-                          sx={{ textTransform: 'none', fontWeight: 750, fontSize: '0.7rem', minWidth: 'auto' }}
-                        >
-                          Auto UTR
-                        </Button>
-                      )
+                    slotProps={{
+                      input: {
+                        endAdornment: (
+                          <Button
+                            size="small"
+                            onClick={() => setPayUtr(`UTR-${Date.now().toString().slice(-6)}`)}
+                            sx={{ textTransform: 'none', fontWeight: 750, fontSize: '0.7rem', minWidth: 'auto', whiteSpace: 'nowrap' }}
+                          >
+                            Auto UTR
+                          </Button>
+                        )
+                      }
                     }}
                     sx={{ '& .MuiOutlinedInput-root': { borderRadius: '14px' } }}
                   />
+                </Box>
 
-                  {/* Notes */}
-                  <TextField
-                    label="Settlement Description / Note"
-                    multiline
-                    rows={2}
-                    fullWidth
-                    size="small"
-                    value={payNote}
-                    onChange={(e) => setPayNote(e.target.value)}
-                    placeholder="Enter audit remarks or transaction description..."
-                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: '14px' } }}
-                  />
+                {/* Notes */}
+                <TextField
+                  label="Settlement Description / Note"
+                  multiline
+                  rows={2}
+                  fullWidth
+                  size="small"
+                  value={payNote}
+                  onChange={(e) => setPayNote(e.target.value)}
+                  placeholder="Enter audit remarks or transaction description..."
+                  sx={{ '& .MuiOutlinedInput-root': { borderRadius: '14px' } }}
+                />
 
-                  {/* Sync to Company Fund */}
+                {/* Optional Cut-off / Write-off to Mark Invoice Fully Paid */}
+                {potentialCutoff > 0 && (
                   <Paper
                     elevation={0}
                     sx={{
-                      p: 1.2,
+                      p: 1.3,
                       borderRadius: '14px',
                       border: '1.5px solid',
-                      borderColor: syncToCompanyFund ? 'rgba(37,99,235,0.3)' : theme.palette.divider,
-                      bgcolor: syncToCompanyFund
-                        ? theme.palette.mode === 'dark' ? 'rgba(37,99,235,0.08)' : 'rgba(37,99,235,0.04)'
-                        : 'transparent'
+                      borderColor: markFullyPaidWithCutoff ? 'rgba(245,158,11,0.55)' : theme.palette.divider,
+                      bgcolor: markFullyPaidWithCutoff
+                        ? theme.palette.mode === 'dark' ? 'rgba(245,158,11,0.12)' : 'rgba(245,158,11,0.07)'
+                        : 'transparent',
+                      transition: 'all 0.15s'
                     }}
                   >
                     <FormControlLabel
                       control={
                         <Checkbox
-                          checked={syncToCompanyFund}
-                          onChange={(e) => setSyncToCompanyFund(e.target.checked)}
-                          color="primary"
+                          checked={markFullyPaidWithCutoff}
+                          onChange={(e) => setMarkFullyPaidWithCutoff(e.target.checked)}
+                          color="warning"
                           size="small"
-                          sx={{ p: 0.5, mr: 0.5 }}
+                          sx={{ p: 0.5, mr: 0.6 }}
                         />
                       }
                       label={
                         <Box>
-                          <Typography variant="body2" sx={{ fontWeight: 800, fontSize: '0.82rem' }}>
-                            Sync to Company Fund Transactions
+                          <Typography variant="body2" sx={{ fontWeight: 850, fontSize: '0.82rem', color: markFullyPaidWithCutoff ? '#d97706' : 'text.primary' }}>
+                            Mark Invoice Fully Paid (Cut-off {formatINR(potentialCutoff)})
                           </Typography>
-                          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', fontSize: '0.7rem' }}>
-                            {syncToCompanyFund
-                              ? '✅ Automatically logs outgoing payout in Company Treasury reserve ledger.'
-                              : '❌ Only records in Provider ledger without affecting company funds.'}
+                          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', fontSize: '0.7rem', lineHeight: 1.35 }}>
+                            {markFullyPaidWithCutoff
+                              ? `✅ ${formatINR(remainingBalance)} − ${formatINR(enteredPayAmount)} = ${formatINR(potentialCutoff)} recorded as cut-off. Invoice cleared! Only ${formatINR(enteredPayAmount)} credited to Company Fund.`
+                              : `Optional: Check if provider deducted ${formatINR(potentialCutoff)} and you want to close this bill as FULLY PAID.`}
                           </Typography>
                         </Box>
                       }
                       sx={{ m: 0, width: '100%' }}
                     />
                   </Paper>
-                </Box>
+                )}
 
-                {/* Modal Action Buttons */}
-                <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1.5, pt: 1, borderTop: `1px solid ${theme.palette.divider}` }}>
-                  <Button
-                    onClick={() => setPayModalOpen(false)}
-                    disabled={paying}
-                    sx={{ borderRadius: '12px', fontWeight: 750, textTransform: 'none', px: 2.5 }}
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    onClick={handleExecutePayment}
-                    variant="contained"
-                    color="success"
-                    disabled={paying}
-                    startIcon={paying ? <CircularProgress size={16} color="inherit" /> : <PaymentIcon />}
-                    sx={{
-                      borderRadius: '12px',
-                      fontWeight: 800,
-                      textTransform: 'none',
-                      px: 3.5,
-                      py: 0.9,
-                      boxShadow: '0 4px 14px rgba(16,185,129,0.3)'
-                    }}
-                  >
-                    {paying ? 'Recording...' : 'Confirm & Disburse'}
-                  </Button>
-                </Box>
+                {/* Sync to Company Fund */}
+                <Paper
+                  elevation={0}
+                  sx={{
+                    p: 1.3,
+                    borderRadius: '14px',
+                    border: '1.5px solid',
+                    borderColor: syncToCompanyFund ? 'rgba(37,99,235,0.35)' : theme.palette.divider,
+                    bgcolor: syncToCompanyFund
+                      ? theme.palette.mode === 'dark' ? 'rgba(37,99,235,0.1)' : 'rgba(37,99,235,0.04)'
+                      : 'transparent',
+                    transition: 'all 0.15s'
+                  }}
+                >
+                  <FormControlLabel
+                    control={
+                      <Checkbox
+                        checked={syncToCompanyFund}
+                        onChange={(e) => setSyncToCompanyFund(e.target.checked)}
+                        color="primary"
+                        size="small"
+                        sx={{ p: 0.5, mr: 0.6 }}
+                      />
+                    }
+                    label={
+                      <Box>
+                        <Typography variant="body2" sx={{ fontWeight: 850, fontSize: '0.82rem' }}>
+                          Sync to Company Fund Transactions
+                        </Typography>
+                        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', fontSize: '0.7rem', lineHeight: 1.35 }}>
+                          {syncToCompanyFund
+                            ? '✅ Automatically logs incoming provider payment (Credit) in Company Treasury ledger.'
+                            : '❌ Only records in Provider ledger without affecting company funds.'}
+                        </Typography>
+                      </Box>
+                    }
+                    sx={{ m: 0, width: '100%' }}
+                  />
+                </Paper>
               </Stack>
-            </Grid>
-          </Grid>
+
+              {/* Modal Action Buttons */}
+              <Box
+                sx={{
+                  display: 'flex',
+                  justifyContent: 'flex-end',
+                  alignItems: 'center',
+                  gap: 1.5,
+                  pt: 1.6,
+                  borderTop: `1px solid ${theme.palette.divider}`
+                }}
+              >
+                <Button
+                  onClick={() => setPayModalOpen(false)}
+                  disabled={paying}
+                  sx={{ borderRadius: '12px', fontWeight: 750, textTransform: 'none', px: 2.5 }}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  onClick={handleExecutePayment}
+                  variant="contained"
+                  color="success"
+                  disabled={paying}
+                  startIcon={paying ? <CircularProgress size={16} color="inherit" /> : <PaymentIcon />}
+                  sx={{
+                    borderRadius: '12px',
+                    fontWeight: 850,
+                    textTransform: 'none',
+                    px: 3.5,
+                    py: 1,
+                    boxShadow: '0 6px 16px rgba(16,185,129,0.32)'
+                  }}
+                >
+                  {paying ? 'Recording...' : markFullyPaidWithCutoff && potentialCutoff > 0 ? 'Settle & Clear Invoice' : 'Confirm & Record Payment'}
+                </Button>
+              </Box>
+            </Box>
+          </Box>
         </DialogContent>
       </Dialog>
 

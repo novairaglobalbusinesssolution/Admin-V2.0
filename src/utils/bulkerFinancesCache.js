@@ -128,7 +128,8 @@ export const getBulkerFinances = async ({ forceRefresh = false } = {}) => {
 
         supabase
           .from('apps')
-          .select('id, app_name, task_id, members_reward, assigned_bulkers, app_date, created_at'),
+          .select('id, app_name, task_id, members_reward, assigned_bulkers, app_date, created_at')
+          .range(0, 4999),
 
         // Count of bulker transactions
         supabase

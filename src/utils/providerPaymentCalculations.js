@@ -147,10 +147,13 @@ export const calculateProviderFinances = ({
 
   // 4. Match payments recorded for this provider
   let totalPaidAmount = 0;
+  let totalCutOffAmount = 0;
   const matchedTransactions = transactions.filter((tx) => {
     if (tx.transaction_type !== 'Debit') return false;
     const st = (tx.status || 'Completed').toLowerCase();
     if (st === 'cancelled' || st === 'rejected' || st === 'failed') return false;
+
+    const txCutOff = Number(tx.payout_details?.cut_off_amount || tx.metadata?.cut_off_amount || 0);
 
     const earner = String(tx.earner_id || '').toLowerCase();
     const eClean = earner.replace(/^novaira\/provider\//i, '');
@@ -161,21 +164,23 @@ export const calculateProviderFinances = ({
 
     if (isMatchingEarner) {
       totalPaidAmount += Number(tx.amount || 0);
+      totalCutOffAmount += txCutOff;
       return true;
     }
 
     const desc = String(tx.description || '').toLowerCase();
     if (cleanId && desc.includes(cleanId)) {
       totalPaidAmount += Number(tx.amount || 0);
+      totalCutOffAmount += txCutOff;
       return true;
     }
 
     return false;
   });
 
-  const remainingDue = Math.max(0, totalBilledAmount - totalPaidAmount);
+  const remainingDue = Math.max(0, totalBilledAmount - totalPaidAmount - totalCutOffAmount);
   const isFullyPaid = totalBilledAmount > 0 && remainingDue <= 0.01;
-  const isPartiallyPaid = totalPaidAmount > 0 && remainingDue > 0.01;
+  const isPartiallyPaid = (totalPaidAmount > 0 || totalCutOffAmount > 0) && remainingDue > 0.01;
   const paymentStatus = isFullyPaid ? 'PAID' : isPartiallyPaid ? 'PARTIAL' : 'PENDING';
 
   // Sorted month keys descending
@@ -188,6 +193,7 @@ export const calculateProviderFinances = ({
     totalLiveReviews,
     totalBilledAmount,
     totalPaidAmount,
+    totalCutOffAmount,
     remainingDue,
     paymentStatus,
     byMonth,

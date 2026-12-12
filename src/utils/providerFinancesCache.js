@@ -136,6 +136,7 @@ export const getProviderFinances = async ({ forceRefresh = false } = {}) => {
       // 4. Calculate metrics for each provider
       let grandTotalBilled = 0;
       let grandTotalPaid = 0;
+      let grandTotalCutOff = 0;
       let grandTotalLiveReviews = 0;
       let grandTotalApps = 0;
 
@@ -149,17 +150,19 @@ export const getProviderFinances = async ({ forceRefresh = false } = {}) => {
 
         grandTotalBilled += pMetrics.totalBilledAmount;
         grandTotalPaid += pMetrics.totalPaidAmount;
+        grandTotalCutOff += pMetrics.totalCutOffAmount || 0;
         grandTotalLiveReviews += pMetrics.totalLiveReviews;
         grandTotalApps += pMetrics.appsCount;
 
         return pMetrics;
       });
 
-      const grandRemainingDue = Math.max(0, grandTotalBilled - grandTotalPaid);
+      const grandRemainingDue = Math.max(0, grandTotalBilled - grandTotalPaid - grandTotalCutOff);
 
       const totals = {
         totalBilled: grandTotalBilled,
         totalPaid: grandTotalPaid,
+        totalCutOff: grandTotalCutOff,
         totalDue: grandRemainingDue,
         totalLiveReviews: grandTotalLiveReviews,
         totalApps: grandTotalApps,
