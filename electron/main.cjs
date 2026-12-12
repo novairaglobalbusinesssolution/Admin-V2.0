@@ -1,5 +1,50 @@
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, ipcMain, safeStorage } = require('electron');
 const path = require('path');
+const fs = require('fs');
+
+const TOKEN_FILE = path.join(app.getPath('userData'), 'auth_tokens.enc');
+
+function registerAuthIpcHandlers() {
+  ipcMain.handle('auth:saveTokens', (_event, tokens) => {
+    try {
+      if (!tokens || (!tokens.accessToken && !tokens.refreshToken)) return false;
+      const serialized = JSON.stringify({
+        accessToken: tokens.accessToken || '',
+        refreshToken: tokens.refreshToken || ''
+      });
+      if (!safeStorage.isEncryptionAvailable()) {
+        console.warn('[Auth] safeStorage encryption unavailable; refusing plaintext disk write.');
+        return false;
+      }
+      const encrypted = safeStorage.encryptString(serialized);
+      fs.writeFileSync(TOKEN_FILE, encrypted);
+      return true;
+    } catch (err) {
+      console.error('[Auth] Failed to save tokens:', err.message);
+      return false;
+    }
+  });
+
+  ipcMain.handle('auth:loadTokens', () => {
+    try {
+      if (!fs.existsSync(TOKEN_FILE) || !safeStorage.isEncryptionAvailable()) return null;
+      const encrypted = fs.readFileSync(TOKEN_FILE);
+      const decrypted = safeStorage.decryptString(encrypted);
+      return JSON.parse(decrypted);
+    } catch {
+      return null;
+    }
+  });
+
+  ipcMain.handle('auth:clearTokens', () => {
+    try {
+      if (fs.existsSync(TOKEN_FILE)) fs.unlinkSync(TOKEN_FILE);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
 
 let mainWindow;
 
@@ -49,6 +94,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  registerAuthIpcHandlers();
   startBackend();
   createWindow();
 

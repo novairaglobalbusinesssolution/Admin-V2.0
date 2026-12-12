@@ -1,8 +1,24 @@
 {
   "rewrites": [
     {
+      "source": "/api/live-checking-tasks",
+      "destination": "/api/live-checking-tasks"
+    },
+    {
+      "source": "/api/recording-tasks",
+      "destination": "/api/recording-tasks"
+    },
+    {
+      "source": "/api/send-bulk-live-checking",
+      "destination": "/api/send-bulk-live-checking"
+    },
+    {
+      "source": "/api/send-live-checking-email",
+      "destination": "/api/send-live-checking-email"
+    },
+    {
       "source": "/api/(.*)",
-      "destination": "/api/$1"
+      "destination": "https://admin-v2-backend.onrender.com/api/$1"
     },
     {
       "source": "/(.*)",
