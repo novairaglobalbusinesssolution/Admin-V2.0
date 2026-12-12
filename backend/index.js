@@ -796,34 +796,216 @@ cloudinary.config({
 
 app.post('/api/cloudinary/list', apiAuth, async (req, res) => {
     try {
-        const { folder = '' } = req.body;
-        
-        // Fetch sub-folders
+        const {
+            folder = '',
+            next_cursor = null,
+            max_results = null,
+            sort_by = 'created_at',
+            sort_dir = 'desc',
+            resource_type = null
+        } = req.body || {};
+
+        // Fetch sub-folders only on first page
         let folders = [];
-        try {
-            const folderRes = folder ? await cloudinary.api.sub_folders(folder) : await cloudinary.api.root_folders();
-            folders = folderRes.folders || [];
-        } catch(e) {
-            // Ignore if folder doesn't exist or has no subfolders
-            console.log("Folder error:", e.message);
+        if (!next_cursor) {
+            try {
+                const folderRes = folder ? await cloudinary.api.sub_folders(folder) : await cloudinary.api.root_folders();
+                folders = folderRes.folders || [];
+            } catch (e) {
+                console.log("Folder error:", e.message);
+            }
         }
 
-        // Fetch files
+        // Fetch paginated files
         let files = [];
+        let outCursor = null;
+        let totalCount = 0;
         try {
-            const searchPrefix = folder ? `${folder}/*` : '*';
-            const result = await cloudinary.search
-                .expression(`folder:"${folder}"`)
+            const limit = max_results ? Math.min(Math.max(parseInt(max_results, 10) || 40, 1), 100) : 500;
+            let expr = `folder:"${String(folder).replace(/"/g, '')}" AND -tags:novaira_trash`;
+            if (resource_type) {
+                expr += ` AND resource_type:${String(resource_type).replace(/[^a-z_]/gi, '')}`;
+            }
+            const allowedSort = ['created_at', 'bytes', 'public_id', 'filename'].includes(sort_by) ? sort_by : 'created_at';
+            const dir = sort_dir === 'asc' ? 'asc' : 'desc';
+
+            let search = cloudinary.search
+                .expression(expr)
                 .with_field('context')
                 .with_field('tags')
-                .max_results(500)
-                .execute();
+                .sort_by(allowedSort, dir)
+                .max_results(limit);
+            if (next_cursor) search = search.next_cursor(next_cursor);
+
+            const result = await search.execute();
             files = result.resources || [];
+            outCursor = result.next_cursor || null;
+            totalCount = result.total_count || files.length;
         } catch (e) {
             console.log("Files error:", e.message);
         }
 
-        res.json({ status: 'success', folders, files });
+        res.json({
+            status: 'success',
+            folders,
+            files,
+            next_cursor: outCursor,
+            total_count: totalCount
+        });
+    } catch (error) {
+        res.status(500).json({ error: error.message || (error.error && error.error.message) });
+    }
+});
+
+app.post('/api/cloudinary/search', apiAuth, async (req, res) => {
+    try {
+        const {
+            query = '',
+            folder = '',
+            resource_type = '',
+            tag = '',
+            trashed_only = false,
+            date_from = '',
+            date_to = '',
+            min_bytes = null,
+            max_bytes = null,
+            sort_by = 'created_at',
+            sort_dir = 'desc',
+            next_cursor = null,
+            max_results = 40
+        } = req.body || {};
+
+        const parts = [];
+        parts.push(trashed_only ? 'tags:novaira_trash' : '-tags:novaira_trash');
+        if (folder) parts.push(`folder:"${String(folder).replace(/"/g, '')}*"`);
+        if (resource_type) parts.push(`resource_type:${String(resource_type).replace(/[^a-z_]/gi, '')}`);
+        if (tag) parts.push(`tags:${String(tag).replace(/[^a-zA-Z0-9_-]/g, '')}`);
+        if (query && String(query).trim().length >= 1) {
+            const safeQ = String(query).trim().replace(/["\\]/g, '');
+            parts.push(`(filename:${safeQ}* OR public_id:*${safeQ}* OR tags:${safeQ}*)`);
+        }
+        if (date_from && /^\d{4}-\d{2}-\d{2}/.test(date_from)) {
+            parts.push(`created_at>=${date_from.slice(0, 10)}`);
+        }
+        if (date_to && /^\d{4}-\d{2}-\d{2}/.test(date_to)) {
+            parts.push(`created_at<=${date_to.slice(0, 10)}`);
+        }
+        if (min_bytes != null && !isNaN(Number(min_bytes))) {
+            parts.push(`bytes>=${Math.max(0, Number(min_bytes))}`);
+        }
+        if (max_bytes != null && !isNaN(Number(max_bytes))) {
+            parts.push(`bytes<=${Math.max(0, Number(max_bytes))}`);
+        }
+
+        const limit = Math.min(Math.max(parseInt(max_results, 10) || 40, 1), 100);
+        const allowedSort = ['created_at', 'bytes', 'public_id', 'filename'].includes(sort_by) ? sort_by : 'created_at';
+        const dir = sort_dir === 'asc' ? 'asc' : 'desc';
+
+        let search = cloudinary.search
+            .expression(parts.join(' AND '))
+            .with_field('context')
+            .with_field('tags')
+            .sort_by(allowedSort, dir)
+            .max_results(limit);
+        if (next_cursor) search = search.next_cursor(next_cursor);
+
+        const result = await search.execute();
+        res.json({
+            status: 'success',
+            files: result.resources || [],
+            next_cursor: result.next_cursor || null,
+            total_count: result.total_count || 0
+        });
+    } catch (error) {
+        res.status(500).json({ error: error.message || (error.error && error.error.message) });
+    }
+});
+
+app.post('/api/cloudinary/usage', apiAuth, async (req, res) => {
+    try {
+        const usage = await cloudinary.api.usage();
+        res.json({ status: 'success', usage });
+    } catch (error) {
+        res.status(500).json({ error: error.message || (error.error && error.error.message) });
+    }
+});
+
+app.post('/api/cloudinary/create-folder', apiAuth, async (req, res) => {
+    try {
+        const { folder } = req.body || {};
+        if (!folder || !String(folder).trim()) return res.status(400).json({ error: 'Folder path required' });
+        const result = await cloudinary.api.create_folder(String(folder).trim());
+        res.json({ status: 'success', result });
+    } catch (error) {
+        res.status(500).json({ error: error.message || (error.error && error.error.message) });
+    }
+});
+
+app.post('/api/cloudinary/tags', apiAuth, async (req, res) => {
+    try {
+        const { action = 'add', public_ids = [], tag = '', resource_type = 'image' } = req.body || {};
+        if (!Array.isArray(public_ids) || !public_ids.length) return res.status(400).json({ error: 'No files provided' });
+        const cleanTag = String(tag).trim();
+        let result;
+        if (action === 'remove') {
+            result = await cloudinary.uploader.remove_tag(cleanTag, public_ids, { resource_type });
+        } else if (action === 'replace') {
+            result = await cloudinary.uploader.replace_tag(cleanTag, public_ids, { resource_type });
+        } else {
+            result = await cloudinary.uploader.add_tag(cleanTag, public_ids, { resource_type });
+        }
+        res.json({ status: 'success', result });
+    } catch (error) {
+        res.status(500).json({ error: error.message || (error.error && error.error.message) });
+    }
+});
+
+app.post('/api/cloudinary/trash', apiAuth, async (req, res) => {
+    try {
+        const { items = [], trashed = true } = req.body || {};
+        if (!Array.isArray(items) || !items.length) return res.status(400).json({ error: 'No items provided' });
+        const byType = { image: [], video: [], raw: [] };
+        items.forEach((it) => {
+            const pid = typeof it === 'string' ? it : it.public_id;
+            const rt = (typeof it === 'object' && it.resource_type) ? it.resource_type : 'image';
+            if (pid) (byType[rt] || byType.image).push(pid);
+        });
+        const nowIso = new Date().toISOString();
+        for (const [rt, ids] of Object.entries(byType)) {
+            if (!ids.length) continue;
+            if (trashed) {
+                await cloudinary.uploader.add_tag('novaira_trash', ids, { resource_type: rt });
+                await cloudinary.uploader.add_context(`trashed_at=${nowIso}`, ids, { resource_type: rt }).catch(() => {});
+            } else {
+                await cloudinary.uploader.remove_tag('novaira_trash', ids, { resource_type: rt });
+                await cloudinary.uploader.remove_context(['trashed_at'], ids, { resource_type: rt }).catch(() => {});
+            }
+        }
+        res.json({ status: 'success', trashed: !!trashed });
+    } catch (error) {
+        res.status(500).json({ error: error.message || (error.error && error.error.message) });
+    }
+});
+
+app.post('/api/cloudinary/sign-upload', apiAuth, async (req, res) => {
+    try {
+        const { folder = '', public_id = '', tags = '' } = req.body || {};
+        const timestamp = Math.round(Date.now() / 1000);
+        const paramsToSign = { timestamp };
+        if (folder) paramsToSign.folder = String(folder).trim();
+        if (public_id) paramsToSign.public_id = String(public_id).trim();
+        if (tags) paramsToSign.tags = String(tags).trim();
+
+        const cfg = cloudinary.config();
+        const signature = cloudinary.utils.api_sign_request(paramsToSign, cfg.api_secret);
+        res.json({
+            status: 'success',
+            cloud_name: cfg.cloud_name,
+            api_key: cfg.api_key,
+            timestamp,
+            signature,
+            folder: paramsToSign.folder || ''
+        });
     } catch (error) {
         res.status(500).json({ error: error.message || (error.error && error.error.message) });
     }
@@ -831,11 +1013,51 @@ app.post('/api/cloudinary/list', apiAuth, async (req, res) => {
 
 app.post('/api/cloudinary/delete', apiAuth, async (req, res) => {
     try {
-        const { public_ids } = req.body; // array
-        if (!public_ids || !public_ids.length) return res.status(400).json({ error: 'No files provided' });
-        
-        const result = await cloudinary.api.delete_resources(public_ids);
-        res.json({ status: 'success', result });
+        const { public_ids, items } = req.body || {};
+        const list = Array.isArray(items) && items.length
+            ? items
+            : Array.isArray(public_ids)
+                ? public_ids.map(pid => ({ public_id: pid, resource_type: null }))
+                : [];
+        if (!list.length) return res.status(400).json({ error: 'No files provided' });
+
+        const deleted = {};
+        const byType = { image: [], video: [], raw: [] };
+        const untyped = [];
+        for (const it of list) {
+            if (!it || !it.public_id) continue;
+            const rt = it.resource_type;
+            if (rt === 'image' || rt === 'video' || rt === 'raw') {
+                byType[rt].push(it.public_id);
+            } else {
+                untyped.push(it.public_id);
+            }
+        }
+        for (const rt of ['image', 'video', 'raw']) {
+            if (byType[rt].length) {
+                const r = await cloudinary.api.delete_resources(byType[rt], { resource_type: rt, invalidate: true });
+                Object.assign(deleted, r.deleted || {});
+            }
+        }
+        if (untyped.length) {
+            let pending = untyped;
+            for (const rt of ['image', 'video', 'raw']) {
+                if (!pending.length) break;
+                const r = await cloudinary.api.delete_resources(pending, { resource_type: rt, invalidate: true });
+                const map = r.deleted || {};
+                const nextPending = [];
+                for (const pid of pending) {
+                    if (map[pid] && map[pid] !== 'not_found') {
+                        deleted[pid] = map[pid];
+                    } else {
+                        nextPending.push(pid);
+                        if (!(pid in deleted)) deleted[pid] = map[pid] || 'not_found';
+                    }
+                }
+                pending = nextPending;
+            }
+        }
+        res.json({ status: 'success', result: { deleted } });
     } catch (error) {
         res.status(500).json({ error: error.message || (error.error && error.error.message) });
     }
