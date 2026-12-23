@@ -10,7 +10,7 @@ import PowerSettingsNewIcon from '@mui/icons-material/PowerSettingsNew';
 import RestoreIcon from '@mui/icons-material/Restore';
 import { getApiBaseUrl, getApiHeaders } from '../utils/apiConfig';
 
-const ANIMATION_OPTIONS = ['none', 'sparkles', 'confetti', 'diya'];
+const ANIMATION_OPTIONS = ['none', 'snow', 'sparkles', 'confetti', 'diya'];
 
 const THEME_PRESETS = [
   {
@@ -58,7 +58,7 @@ const THEME_PRESETS = [
       background_light: '#F4FAFF',
       background_dark: '#07111F',
       greeting_text: 'Winter vibes on Novaira!',
-      festival_animation: 'sparkles',
+      festival_animation: 'snow',
     },
   },
   {
@@ -490,10 +490,10 @@ export default function AppThemesAdmin() {
                 </Grid>
 
                 <Grid size={{ xs: 12 }}>
-                  <TextField fullWidth label="Home Banner Image URL (https://)" value={form.config.home_banner_url} onChange={(e) => updateConfig('home_banner_url', e.target.value)} />
+                  <TextField fullWidth label="Home Hero Banner / Animated GIF URL (https://)" placeholder="https://your-cdn.com/winter-banner.gif" value={form.config.home_banner_url} onChange={(e) => updateConfig('home_banner_url', e.target.value)} />
                 </Grid>
                 <Grid size={{ xs: 12 }}>
-                  <TextField fullWidth label="Header Image URL (https://)" value={form.config.header_image_url} onChange={(e) => updateConfig('header_image_url', e.target.value)} />
+                  <TextField fullWidth label="Header Background Image / GIF URL (https://)" placeholder="https://your-cdn.com/header-bg.gif" value={form.config.header_image_url} onChange={(e) => updateConfig('header_image_url', e.target.value)} />
                 </Grid>
               </Grid>
 
