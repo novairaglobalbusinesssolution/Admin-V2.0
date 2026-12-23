@@ -492,8 +492,11 @@ export default function AppThemesAdmin() {
                   </TextField>
                 </Grid>
 
-                <Grid size={{ xs: 12 }}>
+                <Grid size={{ xs: 12, sm: 6 }}>
                   <TextField fullWidth label="Home Hero Banner / Animated GIF URL (https://)" placeholder="https://your-cdn.com/winter-banner.gif" value={form.config.home_banner_url} onChange={(e) => updateConfig('home_banner_url', e.target.value)} />
+                </Grid>
+                <Grid size={{ xs: 12, sm: 6 }}>
+                  <TextField fullWidth type="number" label="Banner Card Height (dp, 100–300)" inputProps={{ min: 100, max: 300 }} value={form.config.banner_height_dp ?? 156} onChange={(e) => updateConfig('banner_height_dp', Number(e.target.value) || 156)} />
                 </Grid>
                 <Grid size={{ xs: 12 }}>
                   <TextField fullWidth label="Header Background Image / GIF URL (https://)" placeholder="https://your-cdn.com/header-bg.gif" value={form.config.header_image_url} onChange={(e) => updateConfig('header_image_url', e.target.value)} />
