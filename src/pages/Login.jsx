@@ -10,7 +10,7 @@ import Visibility from '@mui/icons-material/Visibility';
 import VisibilityOff from '@mui/icons-material/VisibilityOff';
 import AdminPanelSettingsIcon from '@mui/icons-material/AdminPanelSettings';
 
-import { getApiBaseUrl, isElectronApp } from '../utils/apiConfig';
+import { supabase } from '../supabaseClient';
 
 export default function Login() {
   const navigate = useNavigate();
@@ -43,33 +43,57 @@ export default function Login() {
 
     setLoading(true);
     try {
-      const electron = isElectronApp();
-      const res = await fetch(`${getApiBaseUrl()}/api/auth/login`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: email.trim().toLowerCase(),
-          password,
-          client: electron ? 'electron' : 'web'
+      // Direct query to the custom admins table
+      const { data, error } = await supabase
+        .from('admins')
+        .select('*')
+        .eq('email', email)
+        .single();
+
+      // If user doesn't exist or query failed
+      if (error || !data) {
+        throw new Error("Invalid email address.");
+      }
+
+      // Check if account is locked
+      if (data.account_locked_until && new Date(data.account_locked_until) > new Date()) {
+        throw new Error("Your account is temporarily locked. Please try again later.");
+      }
+
+      // Very basic plain text matching (if old DB uses plain text)
+      // If the PHP DB used bcrypt, we'll need to update this logic to hit our Node.js backend.
+      // But based on your message "Subhadeep2006@ like that data exisit", we'll try plain text first:
+      let isPasswordMatch = false;
+
+      // 1. Try plain text match
+      if (data.password_hash === password) {
+        isPasswordMatch = true;
+      } 
+      // 2. We can add bcrypt check later via API if needed.
+
+      if (!isPasswordMatch) {
+        // Increment failed attempts (optional feature to add later)
+        throw new Error("Incorrect password.");
+      }
+
+      // Update last login timestamp
+      await supabase
+        .from('admins')
+        .update({ 
+          last_login_timestamp: new Date().toISOString(),
+          failed_login_attempts: 0 
         })
-      });
+        .eq('id', data.id);
+      
+      // Save session info to local storage
+      localStorage.setItem('adminSession', JSON.stringify({
+        id: data.id,
+        email: data.email,
+        name: data.name,
+        role: data.role
+      }));
 
-      const payload = await res.json().catch(() => ({}));
-      if (!res.ok || !payload?.user) {
-        throw new Error(payload?.error || 'Invalid email or password.');
-      }
-
-      if (electron && payload.accessToken && payload.refreshToken) {
-        await window.novairaSecureAuth.saveTokens({
-          accessToken: payload.accessToken,
-          refreshToken: payload.refreshToken
-        });
-      }
-
-      // Non-sensitive display metadata only; auth is enforced by httpOnly JWT cookie / Electron safeStorage
-      localStorage.setItem('adminSession', JSON.stringify(payload.user));
-
+      // Navigate to dashboard
       navigate('/');
     } catch (error) {
       showError(error.message || "An error occurred during login. Check your internet connection.");

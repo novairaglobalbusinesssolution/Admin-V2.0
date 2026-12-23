@@ -17,10 +17,3 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }
   }
 });
-
-// Encrypted token storage for Electron desktop app (backed by OS safeStorage)
-contextBridge.exposeInMainWorld('novairaSecureAuth', {
-  saveTokens: (tokens) => ipcRenderer.invoke('auth:saveTokens', tokens),
-  loadTokens: () => ipcRenderer.invoke('auth:loadTokens'),
-  clearTokens: () => ipcRenderer.invoke('auth:clearTokens')
-});
