@@ -8,9 +8,108 @@ import AddIcon from '@mui/icons-material/Add';
 import SaveIcon from '@mui/icons-material/Save';
 import PowerSettingsNewIcon from '@mui/icons-material/PowerSettingsNew';
 import RestoreIcon from '@mui/icons-material/Restore';
-import { supabaseSystem } from '../novairaDatabases';
+import { getApiBaseUrl, getApiHeaders } from '../utils/apiConfig';
 
 const ANIMATION_OPTIONS = ['none', 'sparkles', 'confetti', 'diya'];
+
+const THEME_PRESETS = [
+  {
+    key: 'default',
+    label: 'Novaira Default',
+    emoji: '💜',
+    name: 'Novaira Default',
+    config: {
+      primary_color: '#7954E8',
+      accent_color: '#A855F7',
+      gradient_start: '#7954E8',
+      gradient_end: '#087EFF',
+      background_light: '#FFFFFF',
+      background_dark: '#080B18',
+      greeting_text: 'Welcome back to Novaira!',
+      festival_animation: 'none',
+    },
+  },
+  {
+    key: 'christmas',
+    label: 'Christmas',
+    emoji: '🎄',
+    name: 'Christmas Festival',
+    config: {
+      primary_color: '#C81E3A',
+      accent_color: '#16A34A',
+      gradient_start: '#C81E3A',
+      gradient_end: '#0F5132',
+      background_light: '#FFF8F8',
+      background_dark: '#140B0E',
+      greeting_text: 'Merry Christmas! Enjoy festive rewards',
+      festival_animation: 'confetti',
+    },
+  },
+  {
+    key: 'winter',
+    label: 'Winter Snow',
+    emoji: '❄️',
+    name: 'Winter Special',
+    config: {
+      primary_color: '#0284C7',
+      accent_color: '#38BDF8',
+      gradient_start: '#0EA5E9',
+      gradient_end: '#1E3A8A',
+      background_light: '#F4FAFF',
+      background_dark: '#07111F',
+      greeting_text: 'Winter vibes on Novaira!',
+      festival_animation: 'sparkles',
+    },
+  },
+  {
+    key: 'diwali',
+    label: 'Diwali',
+    emoji: '🪔',
+    name: 'Diwali Celebration',
+    config: {
+      primary_color: '#EA580C',
+      accent_color: '#F59E0B',
+      gradient_start: '#EA580C',
+      gradient_end: '#7C2D12',
+      background_light: '#FFFBF5',
+      background_dark: '#1A0E08',
+      greeting_text: 'Happy Diwali! Shine bright today',
+      festival_animation: 'diya',
+    },
+  },
+  {
+    key: 'new_year',
+    label: 'New Year',
+    emoji: '🎉',
+    name: 'New Year Special',
+    config: {
+      primary_color: '#D97706',
+      accent_color: '#FBBF24',
+      gradient_start: '#1E1B4B',
+      gradient_end: '#D97706',
+      background_light: '#FFFDF7',
+      background_dark: '#09091A',
+      greeting_text: 'Happy New Year! Let us grow together',
+      festival_animation: 'confetti',
+    },
+  },
+  {
+    key: 'clean_blue',
+    label: 'Clean Blue',
+    emoji: '💠',
+    name: 'Novaira Clean Blue',
+    config: {
+      primary_color: '#0077C8',
+      accent_color: '#00A8E8',
+      gradient_start: '#00A8E8',
+      gradient_end: '#002970',
+      background_light: '#F5F9FC',
+      background_dark: '#06111F',
+      greeting_text: 'Explore tasks, rewards & games',
+      festival_animation: 'none',
+    },
+  },
+];
 
 const EMPTY_FORM = {
   id: null,
@@ -57,16 +156,20 @@ export default function AppThemesAdmin() {
 
   const loadThemes = async () => {
     setLoading(true);
-    const [{ data, error }, { data: ver }] = await Promise.all([
-      supabaseSystem.from('app_themes').select('*').order('priority', { ascending: false }).order('updated_at', { ascending: false }),
-      supabaseSystem.from('app_config_version').select('*').eq('id', 1).maybeSingle(),
-    ]);
-    if (error) {
-      setStatus({ type: 'error', text: error.message });
-    } else {
-      setThemes(data || []);
+    try {
+      const resp = await fetch(`${getApiBaseUrl()}/api/admin/themes`, {
+        headers: getApiHeaders(),
+      });
+      const json = await resp.json();
+      if (!resp.ok) {
+        setStatus({ type: 'error', text: json.error || 'Failed to load themes.' });
+      } else {
+        setThemes(json.themes || []);
+        if (json.version) setVersionInfo(json.version);
+      }
+    } catch (err) {
+      setStatus({ type: 'error', text: `Backend unreachable: ${err.message}` });
     }
-    if (ver) setVersionInfo(ver);
     setLoading(false);
   };
 
@@ -128,44 +231,60 @@ export default function AppThemesAdmin() {
       updated_at: new Date().toISOString(),
     };
 
-    const res = form.id
-      ? await supabaseSystem.from('app_themes').update(payload).eq('id', form.id).select().single()
-      : await supabaseSystem.from('app_themes').insert([payload]).select().single();
-
-    if (res.error) {
-      setStatus({ type: 'error', text: res.error.message });
-    } else {
-      setStatus({ type: 'success', text: `Saved "${res.data.name}" successfully.` });
-      await loadThemes();
-      selectTheme(res.data);
+    try {
+      const resp = await fetch(`${getApiBaseUrl()}/api/admin/themes`, {
+        method: 'POST',
+        headers: getApiHeaders(),
+        body: JSON.stringify({ ...payload, id: form.id || undefined }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) {
+        setStatus({ type: 'error', text: json.error || 'Failed to save theme.' });
+      } else {
+        setStatus({ type: 'success', text: `Saved "${json.data.name}" successfully.` });
+        await loadThemes();
+        selectTheme(json.data);
+      }
+    } catch (err) {
+      setStatus({ type: 'error', text: err.message });
     }
   };
 
   const toggleActive = async (row, nextActive) => {
-    const { error } = await supabaseSystem
-      .from('app_themes')
-      .update({ is_active: nextActive, updated_at: new Date().toISOString() })
-      .eq('id', row.id);
-    if (error) {
-      setStatus({ type: 'error', text: error.message });
-    } else {
-      setStatus({ type: 'success', text: `${row.name} ${nextActive ? 'published' : 'deactivated'}.` });
-      loadThemes();
+    try {
+      const resp = await fetch(`${getApiBaseUrl()}/api/admin/themes/${row.id}/active`, {
+        method: 'PATCH',
+        headers: getApiHeaders(),
+        body: JSON.stringify({ is_active: nextActive }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) {
+        setStatus({ type: 'error', text: json.error || 'Failed to update theme.' });
+      } else {
+        setStatus({ type: 'success', text: `${row.name} ${nextActive ? 'published' : 'deactivated'}.` });
+        loadThemes();
+      }
+    } catch (err) {
+      setStatus({ type: 'error', text: err.message });
     }
   };
 
   const rollbackTo = async (row) => {
-    // Deactivate other non-kill-switch themes and activate this selected previous version
-    const { error: offErr } = await supabaseSystem
-      .from('app_themes')
-      .update({ is_active: false, updated_at: new Date().toISOString() })
-      .neq('id', row.id)
-      .eq('is_kill_switch', false);
-    if (offErr) {
-      setStatus({ type: 'error', text: offErr.message });
-      return;
+    try {
+      const resp = await fetch(`${getApiBaseUrl()}/api/admin/themes/${row.id}/rollback`, {
+        method: 'POST',
+        headers: getApiHeaders(),
+      });
+      const json = await resp.json();
+      if (!resp.ok) {
+        setStatus({ type: 'error', text: json.error || 'Rollback failed.' });
+      } else {
+        setStatus({ type: 'success', text: `Rolled back to "${row.name}".` });
+        loadThemes();
+      }
+    } catch (err) {
+      setStatus({ type: 'error', text: err.message });
     }
-    await toggleActive(row, true);
   };
 
   const toggleKillSwitch = async () => {
@@ -173,18 +292,27 @@ export default function AppThemesAdmin() {
     if (existing) {
       await toggleActive(existing, !existing.is_active);
     } else {
-      const { error } = await supabaseSystem.from('app_themes').insert([{
-        name: 'Emergency Kill Switch',
-        priority: 9999,
-        is_active: true,
-        is_default: false,
-        is_kill_switch: true,
-        config: {},
-      }]);
-      if (error) setStatus({ type: 'error', text: error.message });
-      else {
-        setStatus({ type: 'warning', text: 'Kill switch activated — app reverted to bundled default theme.' });
-        loadThemes();
+      try {
+        const resp = await fetch(`${getApiBaseUrl()}/api/admin/themes`, {
+          method: 'POST',
+          headers: getApiHeaders(),
+          body: JSON.stringify({
+            name: 'Emergency Kill Switch',
+            priority: 9999,
+            is_active: true,
+            is_default: false,
+            is_kill_switch: true,
+            config: {},
+          }),
+        });
+        const json = await resp.json();
+        if (!resp.ok) setStatus({ type: 'error', text: json.error || 'Failed to activate kill switch.' });
+        else {
+          setStatus({ type: 'warning', text: 'Kill switch activated — app reverted to bundled default theme.' });
+          loadThemes();
+        }
+      } catch (err) {
+        setStatus({ type: 'error', text: err.message });
       }
     }
   };
@@ -220,6 +348,49 @@ export default function AppThemesAdmin() {
           {status.text}
         </Alert>
       )}
+
+      <Card variant="outlined" sx={{ mb: 2.5 }}>
+        <CardContent>
+          <Typography variant="subtitle1" fontWeight={700} mb={1}>
+            1-Click Festival Presets (Easy Design)
+          </Typography>
+          <Typography variant="body2" color="text.secondary" mb={1.5}>
+            Click any preset to auto-fill colors, gradient, greeting &amp; animation — then click <b>Save Theme</b> &amp; <b>Publish</b>.
+          </Typography>
+          <Grid container spacing={1.5}>
+            {THEME_PRESETS.map((preset) => (
+              <Grid size={{ xs: 6, sm: 4, md: 2 }} key={preset.key}>
+                <Box
+                  onClick={() => {
+                    setForm((prev) => ({
+                      ...prev,
+                      name: preset.name,
+                      priority: preset.key === 'default' ? 0 : 20,
+                      is_default: preset.key === 'default',
+                      config: { ...prev.config, ...preset.config },
+                    }));
+                    setStatus({ type: 'info', text: `Loaded "${preset.label}" preset — click Save Theme to apply.` });
+                  }}
+                  sx={{
+                    p: 1.5,
+                    borderRadius: 2.5,
+                    color: '#fff',
+                    cursor: 'pointer',
+                    background: `linear-gradient(135deg, ${preset.config.gradient_start}, ${preset.config.gradient_end})`,
+                    transition: 'transform 0.15s ease',
+                    '&:hover': { transform: 'translateY(-2px)' },
+                  }}
+                >
+                  <Typography fontSize={20} lineHeight={1.2}>{preset.emoji}</Typography>
+                  <Typography variant="caption" fontWeight={800} display="block" mt={0.5}>
+                    {preset.label}
+                  </Typography>
+                </Box>
+              </Grid>
+            ))}
+          </Grid>
+        </CardContent>
+      </Card>
 
       <Grid container spacing={2.5}>
         <Grid size={{ xs: 12, md: 5 }}>

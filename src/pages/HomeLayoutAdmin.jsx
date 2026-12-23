@@ -7,7 +7,7 @@ import ViewAgendaIcon from '@mui/icons-material/ViewAgenda';
 import ArrowUpwardIcon from '@mui/icons-material/ArrowUpward';
 import ArrowDownwardIcon from '@mui/icons-material/ArrowDownward';
 import SaveIcon from '@mui/icons-material/Save';
-import { supabaseSystem } from '../novairaDatabases';
+import { getApiBaseUrl, getApiHeaders } from '../utils/apiConfig';
 
 const DEFAULT_SECTIONS = [
   { type: 'search_header', label: 'Search Header & Greeting', visible: true },
@@ -35,19 +35,23 @@ export default function HomeLayoutAdmin() {
 
   useEffect(() => {
     (async () => {
-      const { data, error } = await supabaseSystem
-        .from('app_themes')
-        .select('*')
-        .order('priority', { ascending: false });
-      if (error) {
-        setStatus({ type: 'error', text: error.message });
-        return;
-      }
-      setThemes(data || []);
-      if (data?.length) {
-        const first = data[0];
-        setSelectedId(first.id);
-        hydrateSections(first);
+      try {
+        const resp = await fetch(`${getApiBaseUrl()}/api/admin/themes`, {
+          headers: getApiHeaders(),
+        });
+        const json = await resp.json();
+        if (!resp.ok) {
+          setStatus({ type: 'error', text: json.error || 'Failed to load themes.' });
+          return;
+        }
+        const data = json.themes || [];
+        setThemes(data);
+        if (data.length) {
+          setSelectedId(data[0].id);
+          hydrateSections(data[0]);
+        }
+      } catch (err) {
+        setStatus({ type: 'error', text: `Backend unreachable: ${err.message}` });
       }
     })();
   }, []);
@@ -101,15 +105,21 @@ export default function HomeLayoutAdmin() {
         sections: sections.map((s) => ({ type: s.type, visible: s.visible })),
       },
     };
-    const { error } = await supabaseSystem
-      .from('app_themes')
-      .update({ config: nextConfig, updated_at: new Date().toISOString() })
-      .eq('id', row.id);
-    if (error) {
-      setStatus({ type: 'error', text: error.message });
-    } else {
-      setStatus({ type: 'success', text: `Saved Home layout order for "${row.name}".` });
-      setThemes((prev) => prev.map((t) => (t.id === row.id ? { ...t, config: nextConfig } : t)));
+    try {
+      const resp = await fetch(`${getApiBaseUrl()}/api/admin/themes`, {
+        method: 'POST',
+        headers: getApiHeaders(),
+        body: JSON.stringify({ ...row, config: nextConfig }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) {
+        setStatus({ type: 'error', text: json.error || 'Failed to save Home layout.' });
+      } else {
+        setStatus({ type: 'success', text: `Saved Home layout order for "${row.name}".` });
+        setThemes((prev) => prev.map((t) => (t.id === row.id ? { ...t, config: nextConfig } : t)));
+      }
+    } catch (err) {
+      setStatus({ type: 'error', text: err.message });
     }
   };
 

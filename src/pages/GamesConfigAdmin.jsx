@@ -7,7 +7,7 @@ import CasinoIcon from '@mui/icons-material/Casino';
 import AddIcon from '@mui/icons-material/Add';
 import DeleteIcon from '@mui/icons-material/Delete';
 import SaveIcon from '@mui/icons-material/Save';
-import { supabaseSystem } from '../novairaDatabases';
+import { getApiBaseUrl, getApiHeaders } from '../utils/apiConfig';
 
 const DEFAULT_PRIZES = [
   { id: 'p1', label: '5 Fun Pts', points: 5, weight: 40 },
@@ -30,22 +30,26 @@ export default function GamesConfigAdmin() {
 
   useEffect(() => {
     (async () => {
-      const { data, error } = await supabaseSystem
-        .from('game_settings')
-        .select('*')
-        .eq('id', 'spin_wheel')
-        .maybeSingle();
-      if (error) {
-        setStatus({ type: 'error', text: error.message });
-      } else if (data) {
-        setForm({
-          id: data.id,
-          is_enabled: Boolean(data.is_enabled),
-          banner_url: data.banner_url || '',
-          daily_free_spins: data.daily_free_spins ?? 3,
-          daily_ad_spins: data.daily_ad_spins ?? 2,
-          prizes: Array.isArray(data.prizes) && data.prizes.length ? data.prizes : DEFAULT_PRIZES,
+      try {
+        const resp = await fetch(`${getApiBaseUrl()}/api/admin/games/spin_wheel`, {
+          headers: getApiHeaders(),
         });
+        const json = await resp.json();
+        if (!resp.ok) {
+          setStatus({ type: 'error', text: json.error || 'Failed to load game settings.' });
+        } else if (json.data) {
+          const data = json.data;
+          setForm({
+            id: data.id,
+            is_enabled: Boolean(data.is_enabled),
+            banner_url: data.banner_url || '',
+            daily_free_spins: data.daily_free_spins ?? 3,
+            daily_ad_spins: data.daily_ad_spins ?? 2,
+            prizes: Array.isArray(data.prizes) && data.prizes.length ? data.prizes : DEFAULT_PRIZES,
+          });
+        }
+      } catch (err) {
+        setStatus({ type: 'error', text: `Backend unreachable: ${err.message}` });
       }
     })();
   }, []);
@@ -96,9 +100,18 @@ export default function GamesConfigAdmin() {
       })),
       updated_at: new Date().toISOString(),
     };
-    const { error } = await supabaseSystem.from('game_settings').upsert([payload]);
-    if (error) setStatus({ type: 'error', text: error.message });
-    else setStatus({ type: 'success', text: 'Spin Wheel settings saved.' });
+    try {
+      const resp = await fetch(`${getApiBaseUrl()}/api/admin/games/spin_wheel`, {
+        method: 'POST',
+        headers: getApiHeaders(),
+        body: JSON.stringify(payload),
+      });
+      const json = await resp.json();
+      if (!resp.ok) setStatus({ type: 'error', text: json.error || 'Failed to save game settings.' });
+      else setStatus({ type: 'success', text: 'Spin Wheel settings saved.' });
+    } catch (err) {
+      setStatus({ type: 'error', text: err.message });
+    }
   };
 
   return (
