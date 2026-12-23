@@ -2478,6 +2478,10 @@ async function handleLiveCheckingTasksRoute(req, res) {
 app.all('/api/live-checking-tasks', handleLiveCheckingTasksRoute);
 app.all('/api/recording-tasks', handleLiveCheckingTasksRoute);
 
+// Secure server-side admin routes for Remote Themes, Home Layout, and Games Hub
+const { registerRemoteConfigRoutes } = require('./remoteConfigRoutes');
+registerRemoteConfigRoutes(app);
+
 
 
 
