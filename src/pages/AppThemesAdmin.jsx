@@ -153,6 +153,7 @@ export default function AppThemesAdmin() {
   const [versionInfo, setVersionInfo] = useState({ themes_version: 0, kill_switch_active: false });
   const [status, setStatus] = useState({ type: '', text: '' });
   const [loading, setLoading] = useState(false);
+  const [previewDark, setPreviewDark] = useState(true);
 
   const loadThemes = async () => {
     setLoading(true);
@@ -498,22 +499,187 @@ export default function AppThemesAdmin() {
 
               <Divider sx={{ my: 2 }} />
 
-              <Typography variant="caption" color="text.secondary" display="block" mb={1}>
-                Live Preview
-              </Typography>
+              <Stack direction="row" justifyContent="space-between" alignItems="center" mb={1.5}>
+                <Typography variant="subtitle2" fontWeight={700}>
+                  Real-Time Mobile Preview (In-App Look)
+                </Typography>
+                <FormControlLabel
+                  control={<Switch size="small" checked={previewDark} onChange={(e) => setPreviewDark(e.target.checked)} />}
+                  label={previewDark ? 'Dark Mode' : 'Light Mode'}
+                />
+              </Stack>
+
               <Box
                 sx={{
-                  p: 2,
-                  borderRadius: 3,
-                  color: '#fff',
-                  background: `linear-gradient(135deg, ${form.config.gradient_start}, ${form.config.gradient_end})`,
-                  mb: 2,
+                  mx: 'auto',
+                  maxWidth: 320,
+                  borderRadius: '28px',
+                  border: '6px solid',
+                  borderColor: previewDark ? '#1e293b' : '#cbd5e1',
+                  overflow: 'hidden',
+                  bgcolor: previewDark ? (form.config.background_dark || '#080B18') : (form.config.background_light || '#FFFFFF'),
+                  color: previewDark ? '#F8FAFC' : '#0F172A',
+                  boxShadow: '0 20px 40px rgba(0,0,0,0.28)',
+                  mb: 2.5,
                 }}
               >
-                <Typography fontWeight={800}>{form.name || 'Novaira Theme Preview'}</Typography>
-                <Typography variant="body2" sx={{ opacity: 0.9 }}>
-                  {form.config.greeting_text || 'Welcome back to Novaira Earn & Grow'}
-                </Typography>
+                {/* Mock Header (updates live with header_image_url & primary_color) */}
+                <Box
+                  sx={{
+                    p: 1.5,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    position: 'relative',
+                    backgroundImage: form.config.header_image_url ? `url(${form.config.header_image_url})` : 'none',
+                    backgroundSize: 'cover',
+                    backgroundPosition: 'center',
+                    borderBottom: '1px solid',
+                    borderColor: previewDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)',
+                  }}
+                >
+                  {form.config.header_image_url && (
+                    <Box sx={{ position: 'absolute', inset: 0, bgcolor: previewDark ? 'rgba(0,0,0,0.52)' : 'rgba(0,0,0,0.35)' }} />
+                  )}
+                  <Stack direction="row" spacing={1} alignItems="center" sx={{ position: 'relative', zIndex: 1 }}>
+                    <Box
+                      sx={{
+                        width: 28,
+                        height: 28,
+                        borderRadius: '8px',
+                        bgcolor: '#021430',
+                        border: `1.5px solid ${form.config.primary_color}`,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        color: '#fff',
+                        fontSize: 12,
+                        fontWeight: 900,
+                      }}
+                    >
+                      N
+                    </Box>
+                    <Box>
+                      <Typography fontSize={9} sx={{ opacity: 0.78, color: form.config.header_image_url ? '#fff' : 'inherit' }}>
+                        Novaira Global
+                      </Typography>
+                      <Typography fontSize={12} fontWeight={800} sx={{ lineHeight: 1.1, color: form.config.header_image_url ? '#fff' : 'inherit' }}>
+                        Home
+                      </Typography>
+                    </Box>
+                  </Stack>
+                  <Stack direction="row" spacing={0.5} sx={{ position: 'relative', zIndex: 1 }}>
+                    <Box sx={{ width: 22, height: 22, borderRadius: '50%', bgcolor: 'rgba(128,128,128,0.22)' }} />
+                    <Box sx={{ width: 22, height: 22, borderRadius: '50%', bgcolor: form.config.primary_color }} />
+                  </Stack>
+                </Box>
+
+                {/* Mock Content Body */}
+                <Box sx={{ p: 1.5, display: 'flex', flexDirection: 'column', gap: 1.2 }}>
+                  {/* Greeting chip */}
+                  {form.config.greeting_text && (
+                    <Box
+                      sx={{
+                        px: 1.2,
+                        py: 0.6,
+                        borderRadius: 1.5,
+                        fontSize: 10,
+                        fontWeight: 700,
+                        background: `linear-gradient(90deg, ${form.config.gradient_start}26, ${form.config.gradient_end}18)`,
+                      }}
+                    >
+                      ✨ {form.config.greeting_text}
+                    </Box>
+                  )}
+
+                  {/* Search */}
+                  <Box
+                    sx={{
+                      px: 1.2,
+                      py: 0.6,
+                      borderRadius: 3,
+                      fontSize: 10,
+                      opacity: 0.65,
+                      border: '1px solid',
+                      borderColor: previewDark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.12)',
+                    }}
+                  >
+                    🔍 Search tasks, wallet, games...
+                  </Box>
+
+                  {/* Banner Carousel */}
+                  <Box
+                    sx={{
+                      p: 1.5,
+                      borderRadius: 2.5,
+                      color: '#fff',
+                      minHeight: 74,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'center',
+                      backgroundImage: form.config.home_banner_url
+                        ? `linear-gradient(90deg, rgba(0,0,0,0.6), rgba(0,0,0,0.2)), url(${form.config.home_banner_url})`
+                        : `linear-gradient(135deg, ${form.config.gradient_start}, ${form.config.gradient_end})`,
+                      backgroundSize: 'cover',
+                      backgroundPosition: 'center',
+                    }}
+                  >
+                    <Typography fontSize={12} fontWeight={800}>{form.name || 'Novaira Featured'}</Typography>
+                    <Typography fontSize={9.5} sx={{ opacity: 0.9 }}>
+                      Animation: {form.config.festival_animation}
+                    </Typography>
+                  </Box>
+
+                  {/* Quick Actions Grid */}
+                  <Grid container spacing={0.8}>
+                    {['Tasks', 'My Tasks', 'Withdraw', 'Refer'].map((lbl) => (
+                      <Grid size={{ xs: 3 }} key={lbl}>
+                        <Box
+                          sx={{
+                            p: 0.7,
+                            borderRadius: 2,
+                            textAlign: 'center',
+                            border: '1px solid',
+                            borderColor: previewDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)',
+                          }}
+                        >
+                          <Box
+                            sx={{
+                              width: 22,
+                              height: 22,
+                              mx: 'auto',
+                              mb: 0.3,
+                              borderRadius: '7px',
+                              bgcolor: `${form.config.primary_color}24`,
+                            }}
+                          />
+                          <Typography fontSize={8.5} fontWeight={700}>{lbl}</Typography>
+                        </Box>
+                      </Grid>
+                    ))}
+                  </Grid>
+
+                  {/* Games Hub Row */}
+                  <Box
+                    sx={{
+                      p: 1,
+                      borderRadius: 2,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      border: '1px solid',
+                      borderColor: previewDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)',
+                    }}
+                  >
+                    <Box>
+                      <Typography fontSize={10.5} fontWeight={800}>🎰 Spin Wheel</Typography>
+                      <Typography fontSize={8.5} sx={{ opacity: 0.7 }}>Free to play · Fun points</Typography>
+                    </Box>
+                    <Box sx={{ px: 1, py: 0.3, borderRadius: 2, fontSize: 9, fontWeight: 800, color: '#fff', bgcolor: form.config.primary_color }}>
+                      Play
+                    </Box>
+                  </Box>
+                </Box>
               </Box>
 
               <Stack direction="row" flexWrap="wrap" spacing={2} mb={2}>
