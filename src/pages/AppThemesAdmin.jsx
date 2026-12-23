@@ -131,6 +131,9 @@ const EMPTY_FORM = {
     background_dark: '#080B18',
     header_image_url: '',
     home_banner_url: '',
+    bg_image_url: '',
+    zone_title: 'Christmas Zone',
+    zone_subtitle: 'Free to play · Spin Wheel & festive fun points',
     greeting_text: '',
     festival_animation: 'none',
   },
@@ -494,6 +497,15 @@ export default function AppThemesAdmin() {
                 </Grid>
                 <Grid size={{ xs: 12 }}>
                   <TextField fullWidth label="Header Background Image / GIF URL (https://)" placeholder="https://your-cdn.com/header-bg.gif" value={form.config.header_image_url} onChange={(e) => updateConfig('header_image_url', e.target.value)} />
+                </Grid>
+                <Grid size={{ xs: 12 }}>
+                  <TextField fullWidth label="Full-Page Background Image / GIF URL (https://)" placeholder="https://your-cdn.com/winter-snow-bg.gif" value={form.config.bg_image_url || ''} onChange={(e) => updateConfig('bg_image_url', e.target.value)} />
+                </Grid>
+                <Grid size={{ xs: 12, sm: 6 }}>
+                  <TextField fullWidth label="Seasonal Zone Name (replaces Games Hub)" placeholder="Christmas Zone" value={form.config.zone_title || ''} onChange={(e) => updateConfig('zone_title', e.target.value.slice(0, 40))} />
+                </Grid>
+                <Grid size={{ xs: 12, sm: 6 }}>
+                  <TextField fullWidth label="Zone Subtitle" placeholder="Free to play · Spin Wheel & fun" value={form.config.zone_subtitle || ''} onChange={(e) => updateConfig('zone_subtitle', e.target.value.slice(0, 80))} />
                 </Grid>
               </Grid>
 
