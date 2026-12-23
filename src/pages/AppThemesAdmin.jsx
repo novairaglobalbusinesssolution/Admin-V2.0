@@ -493,7 +493,7 @@ export default function AppThemesAdmin() {
                 </Grid>
 
                 <Grid size={{ xs: 12, sm: 6 }}>
-                  <TextField fullWidth label="Home Hero Banner / Animated GIF URL (https://)" placeholder="https://your-cdn.com/winter-banner.gif" value={form.config.home_banner_url} onChange={(e) => updateConfig('home_banner_url', e.target.value)} />
+                  <TextField fullWidth label="Home Hero Banner (Video .mp4 / GIF / Image URL https://)" placeholder="https://your-cdn.com/winter-banner.mp4" value={form.config.home_banner_url} onChange={(e) => updateConfig('home_banner_url', e.target.value)} />
                 </Grid>
                 <Grid size={{ xs: 12, sm: 6 }}>
                   <TextField fullWidth type="number" label="Banner Card Height (dp, 100–300)" inputProps={{ min: 100, max: 300 }} value={form.config.banner_height_dp ?? 156} onChange={(e) => updateConfig('banner_height_dp', Number(e.target.value) || 156)} />
@@ -700,6 +700,7 @@ export default function AppThemesAdmin() {
               <Stack direction="row" flexWrap="wrap" spacing={2} mb={2}>
                 <FormControlLabel control={<Switch checked={form.is_active} onChange={(e) => setForm({ ...form, is_active: e.target.checked })} />} label="Published (Active)" />
                 <FormControlLabel control={<Switch checked={form.is_default} onChange={(e) => setForm({ ...form, is_default: e.target.checked })} />} label="Default Theme" />
+                <FormControlLabel control={<Switch checked={Boolean(form.config.snow_effect_enabled)} onChange={(e) => updateConfig('snow_effect_enabled', e.target.checked)} />} label="❄️ Full-Screen Snowfall" />
               </Stack>
 
               <Button variant="contained" startIcon={<SaveIcon />} onClick={handleSave}>
