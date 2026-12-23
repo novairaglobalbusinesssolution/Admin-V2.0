@@ -46,6 +46,9 @@ import PaymentGatewayConfig from './pages/PaymentGatewayConfig';
 import ClientPaymentPage from './pages/ClientPaymentPage';
 import ViewInvoice from './pages/ViewInvoice';
 import PujaFeedAdmin from './pages/PujaFeedAdmin';
+import AppThemesAdmin from './pages/AppThemesAdmin';
+import HomeLayoutAdmin from './pages/HomeLayoutAdmin';
+import GamesConfigAdmin from './pages/GamesConfigAdmin';
 import CommunityChatsView from './pages/community-chat/CommunityChatsView';
 import CommunityUsersView from './pages/community-chat/CommunityUsersView';
 import CommunityAdsView from './pages/community-chat/CommunityAdsView';
@@ -273,6 +276,9 @@ function App() {
                 <Route path="users" element={<UsersManagement />} />
                 <Route path="puja-feed-2026" element={<PujaFeedAdmin />} />
                 <Route path="puja-zone" element={<PujaFeedAdmin />} />
+                <Route path="app-themes" element={<AppThemesAdmin />} />
+                <Route path="home-layout" element={<HomeLayoutAdmin />} />
+                <Route path="games-config" element={<GamesConfigAdmin />} />
                 <Route path="community-chat" element={<CommunityChatsView />} />
                 <Route path="community-chat/users" element={<CommunityUsersView />} />
                 <Route path="community-chat/ads" element={<CommunityAdsView />} />

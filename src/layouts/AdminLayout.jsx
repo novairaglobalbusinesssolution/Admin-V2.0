@@ -53,6 +53,9 @@ import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
 import CardGiftcardIcon from '@mui/icons-material/CardGiftcard';
 import TuneIcon from '@mui/icons-material/Tune';
 import SettingsApplicationsIcon from '@mui/icons-material/SettingsApplications';
+import PaletteIcon from '@mui/icons-material/Palette';
+import ViewAgendaIcon from '@mui/icons-material/ViewAgenda';
+import CasinoIcon from '@mui/icons-material/Casino';
 import PaymentsIcon from '@mui/icons-material/Payments';
 import OmniSearchModal from '../components/OmniSearchModal';
 import { supabase } from '../supabaseClient';
@@ -223,6 +226,9 @@ export default function AdminLayout() {
   ];
 
   const othersItems = [
+    { text: 'Remote App Themes', icon: <PaletteIcon fontSize="small" />, color: '#7954E8', path: '/app-themes' },
+    { text: 'Home Layout Order', icon: <ViewAgendaIcon fontSize="small" />, color: '#3b82f6', path: '/home-layout' },
+    { text: 'Games Hub Settings', icon: <CasinoIcon fontSize="small" />, color: '#10b981', path: '/games-config' },
     { text: 'Mail Diagnostics', icon: <EmailIcon fontSize="small" />, color: '#06b6d4', path: '/live-checking-mails' },
     { text: 'Push Broadcasts', icon: <CampaignIcon fontSize="small" />, color: '#ec4899', path: '/push-notifications' },
     { text: 'OCR Scanner Zone', icon: <QrCodeScannerIcon fontSize="small" />, color: '#f59e0b', path: '/scan-zone' },
