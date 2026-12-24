@@ -129,7 +129,7 @@ export default function BulkerInvoiceDetails() {
       // 2. Fetch billing history, transactions, apps, and reviews
       const targetVariants = getBulkerIdVariants(bData?.bulker_id || identifier);
 
-      const [histRes, txRes, appsRes] = await Promise.all([
+      const [histRes, txRes] = await Promise.all([
         supabase
           .from('bulker_billing_history')
           .select('*')
@@ -139,12 +139,29 @@ export default function BulkerInvoiceDetails() {
           .from('individual_wallet_transactions')
           .select('*')
           .in('earner_id', targetVariants)
-          .order('created_at', { ascending: false }),
-        supabase
+          .order('created_at', { ascending: false })
+      ]);
+
+      // Fetch ALL apps without 1000-row Supabase PostgREST cap
+      let allApps = [];
+      let appFrom = 0;
+      const appStep = 1000;
+      while (true) {
+        const { data: appPage, error: appErr } = await supabase
           .from('apps')
           .select('id, app_name, task_id, members_reward, assigned_bulkers, app_date, created_at')
-          .range(0, 4999)
-      ]);
+          .order('app_date', { ascending: true, nullsFirst: false })
+          .order('id', { ascending: true })
+          .range(appFrom, appFrom + appStep - 1);
+
+        if (appErr) {
+          console.error('Error fetching apps:', appErr);
+          break;
+        }
+        allApps = allApps.concat(appPage || []);
+        if (!appPage || appPage.length < appStep) break;
+        appFrom += appStep;
+      }
 
       // Fetch all reviews for this bulker without 1000 row truncation limit
       let allBulkerReviews = [];
@@ -173,7 +190,7 @@ export default function BulkerInvoiceDetails() {
       setReviews(allBulkerReviews);
 
       const aMap = {};
-      (appsRes.data || []).forEach((app) => {
+      allApps.forEach((app) => {
         aMap[app.id] = app;
       });
       setAppsMap(aMap);
@@ -218,7 +235,14 @@ export default function BulkerInvoiceDetails() {
     apps: {}
   };
 
-  const currentMonthApps = Object.values(currentMonthData.apps);
+  const currentMonthApps = useMemo(() => {
+    return Object.values(currentMonthData.apps).sort((a, b) => {
+      const dateA = a.appDate ? new Date(a.appDate).getTime() : 0;
+      const dateB = b.appDate ? new Date(b.appDate).getTime() : 0;
+      if (dateA !== dateB) return dateA - dateB;
+      return String(a.taskId || '').localeCompare(String(b.taskId || ''), undefined, { numeric: true });
+    });
+  }, [currentMonthData.apps]);
 
   // Corporate invoice header details
   const cleanBulkerCode = (bulker?.bulker_id || identifier || 'AP723').replace(/[^a-zA-Z0-9]/g, '');
@@ -393,10 +417,63 @@ export default function BulkerInvoiceDetails() {
     });
   };
 
-  // Direct Programmatic Vector A4 PDF Bill Generation
+  // Helper: Format plain INR currency safely for jsPDF standard fonts (no broken glyph)
+  const formatPdfINR = (num) => {
+    const val = Number(num) || 0;
+    return `INR ${val.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  };
+
+  // Helper: Convert numeric amount to Indian English words (classic Tally style)
+  const amountToIndianWords = (amount) => {
+    const num = Math.max(0, Number(amount) || 0);
+    const rupees = Math.floor(num);
+    const paise = Math.round((num - rupees) * 100);
+
+    const ones = [
+      '', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine',
+      'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen',
+      'Seventeen', 'Eighteen', 'Nineteen'
+    ];
+    const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+
+    const twoDigits = (n) => {
+      if (n < 20) return ones[n];
+      return tens[Math.floor(n / 10)] + (n % 10 ? ` ${ones[n % 10]}` : '');
+    };
+
+    const threeDigits = (n) => {
+      const h = Math.floor(n / 100);
+      const r = n % 100;
+      return (h ? `${ones[h]} Hundred${r ? ' ' : ''}` : '') + (r ? twoDigits(r) : '');
+    };
+
+    const convert = (n) => {
+      if (n === 0) return 'Zero';
+      const crore = Math.floor(n / 10000000);
+      n %= 10000000;
+      const lakh = Math.floor(n / 100000);
+      n %= 100000;
+      const thousand = Math.floor(n / 1000);
+      n %= 1000;
+      const parts = [];
+      if (crore) parts.push(`${twoDigits(crore)} Crore`);
+      if (lakh) parts.push(`${twoDigits(lakh)} Lakh`);
+      if (thousand) parts.push(`${twoDigits(thousand)} Thousand`);
+      if (n) parts.push(threeDigits(n));
+      return parts.join(' ');
+    };
+
+    const rupeeWords = convert(rupees);
+    if (paise > 0) {
+      return `INR ${rupeeWords} and ${twoDigits(paise)} Paise Only`;
+    }
+    return `INR ${rupeeWords} Only`;
+  };
+
+  // Classic Tally-Style Text-Form A4 Invoice PDF (No GST / No Tax Mentioned, Crisp INR Formatting)
   const handleDownloadVectorPdf = async () => {
     setDownloadingPdf(true);
-    showToast('success', 'Generating PDF...', 'Compiling vector A4 corporate bill.');
+    showToast('success', 'Generating PDF...', 'Compiling Tally-style A4 Invoice.');
 
     try {
       const doc = new jsPDF({
@@ -405,248 +482,337 @@ export default function BulkerInvoiceDetails() {
         format: 'a4'
       });
 
-      const pageWidth = doc.internal.pageSize.getWidth(); // 210mm
-      const pageHeight = doc.internal.pageSize.getHeight(); // 297mm
-      const margin = 14;
+      const pageWidth = doc.internal.pageSize.getWidth();
+      const pageHeight = doc.internal.pageSize.getHeight();
+      const margin = 10;
+      const contentWidth = pageWidth - margin * 2;
+      const halfWidth = contentWidth / 2;
+      const qtrWidth = contentWidth / 4;
+      const rightColX = margin + halfWidth;
 
-      // 1. Try embedding the Logo
-      const logoData = await getLogoBase64();
-      if (logoData) {
-        try {
-          doc.addImage(logoData, 'JPEG', margin, 12, 22, 22);
-        } catch (e) {
-          console.warn('Logo embed error:', e);
-        }
+      const invoiceDateStr = new Date().toLocaleDateString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric'
+      });
+
+      const drawThinRect = (x, y, w, h) => {
+        doc.setDrawColor(40, 40, 40);
+        doc.setLineWidth(0.25);
+        doc.rect(x, y, w, h);
+      };
+
+      const drawThinLine = (x1, y1, x2, y2) => {
+        doc.setDrawColor(40, 40, 40);
+        doc.setLineWidth(0.25);
+        doc.line(x1, y1, x2, y2);
+      };
+
+      // 1. Centered Top Title (Strictly "INVOICE" - no GST / no Tax)
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(13);
+      doc.setTextColor(0, 0, 0);
+      doc.text('INVOICE', pageWidth / 2, margin + 5, { align: 'center' });
+
+      // 2. Top Header Box: Seller (Left) & Invoice Meta Grid (Right)
+      const topBoxY = margin + 8;
+      const sellerBoxH = 30;
+      drawThinRect(margin, topBoxY, contentWidth, sellerBoxH);
+      drawThinLine(rightColX, topBoxY, rightColX, topBoxY + sellerBoxH);
+
+      // Left: Seller / Company Details
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10);
+      doc.setTextColor(0, 0, 0);
+      doc.text('Novaira Global Business Solutions Pvt. Ltd.', margin + 3, topBoxY + 6);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(30, 30, 30);
+      doc.text('Department: Bulker Desk Settlements', margin + 3, topBoxY + 11.5);
+      doc.text('E-Mail: support@payments.novairasolution.com', margin + 3, topBoxY + 16.5);
+      doc.text('Website: novairasolution.com', margin + 3, topBoxY + 21.5);
+      doc.text('Currency: INR (Indian Rupee)', margin + 3, topBoxY + 26.5);
+
+      // Right: Classic Tally Metadata Grid
+      const metaRowH = sellerBoxH / 3;
+      drawThinLine(rightColX, topBoxY + metaRowH, margin + contentWidth, topBoxY + metaRowH);
+      drawThinLine(rightColX, topBoxY + metaRowH * 2, margin + contentWidth, topBoxY + metaRowH * 2);
+      drawThinLine(rightColX + qtrWidth, topBoxY, rightColX + qtrWidth, topBoxY + metaRowH * 2);
+
+      // Row 1: Invoice No. | Dated
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.8);
+      doc.setTextColor(60, 60, 60);
+      doc.text('Invoice No.', rightColX + 2, topBoxY + 3.2);
+      doc.text('Dated', rightColX + qtrWidth + 2, topBoxY + 3.2);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.setTextColor(0, 0, 0);
+      doc.text(invoiceNumber, rightColX + 2, topBoxY + 7.5, { maxWidth: qtrWidth - 3 });
+      doc.text(invoiceDateStr, rightColX + qtrWidth + 2, topBoxY + 7.5);
+
+      // Row 2: Billing Cycle | Payment Status
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.8);
+      doc.setTextColor(60, 60, 60);
+      doc.text('Billing Cycle', rightColX + 2, topBoxY + metaRowH + 3.2);
+      doc.text('Payment Status', rightColX + qtrWidth + 2, topBoxY + metaRowH + 3.2);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.setTextColor(0, 0, 0);
+      doc.text(formatMonthTitle(selectedMonth, true), rightColX + 2, topBoxY + metaRowH + 7.5);
+      const statusLabel = isFullyPaid ? 'PAID' : isPartiallyPaid ? 'PARTIALLY PAID' : 'PENDING';
+      doc.text(statusLabel, rightColX + qtrWidth + 2, topBoxY + metaRowH + 7.5);
+
+      // Row 3: Mode / Reference (UTR)
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.8);
+      doc.setTextColor(60, 60, 60);
+      doc.text('Mode / Reference (UTR)', rightColX + 2, topBoxY + metaRowH * 2 + 3.2);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.2);
+      doc.setTextColor(0, 0, 0);
+      const methodText = paymentMethodLabels[activePaymentMethod] || activePaymentMethod;
+      doc.text(`${methodText} | UTR: ${activePaymentUtr}`, rightColX + 2, topBoxY + metaRowH * 2 + 7.5, {
+        maxWidth: halfWidth - 4
+      });
+
+      // 3. Buyer / Partner Box + Settlement Details Box
+      const buyerY = topBoxY + sellerBoxH;
+      const buyerH = 24;
+      drawThinRect(margin, buyerY, contentWidth, buyerH);
+      drawThinLine(rightColX, buyerY, rightColX, buyerY + buyerH);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.8);
+      doc.setTextColor(60, 60, 60);
+      doc.text('Partner (Bill to)', margin + 3, buyerY + 4);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.5);
+      doc.setTextColor(0, 0, 0);
+      doc.text(bulker?.full_name || 'Bulker Desk Partner', margin + 3, buyerY + 9);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.8);
+      doc.setTextColor(25, 25, 25);
+      doc.text(`Bulker ID: ${bulker?.bulker_id || identifier}`, margin + 3, buyerY + 13.8);
+      const contactLine = [
+        bulker?.phone ? `Phone: ${bulker.phone}` : null,
+        bulker?.email ? `Email: ${bulker.email}` : null
+      ].filter(Boolean).join('  |  ');
+      if (contactLine) {
+        doc.text(contactLine, margin + 3, buyerY + 18.5, { maxWidth: halfWidth - 6 });
       }
+      doc.text(`Account Mode: ${bulker?.account_type || 'Manual Mode'}`, margin + 3, buyerY + 22.3);
 
-      // 2. Company Header Text
-      const textLeft = logoData ? margin + 26 : margin;
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(14);
-      doc.setTextColor(15, 23, 42);
-      doc.text('NOVAIRA', textLeft, 17);
-
-      doc.setFontSize(8);
-      doc.setTextColor(37, 99, 235);
-      doc.text('GLOBAL BUSINESS SOLUTIONS', textLeft, 21);
+      // Right side: Settlement Details
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.8);
+      doc.setTextColor(60, 60, 60);
+      doc.text('Settlement Details', rightColX + 2, buyerY + 4);
 
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8);
-      doc.setTextColor(71, 85, 105);
-      doc.text('Novaira Global Business Solutions Pvt. Ltd.', textLeft, 26);
-      doc.text('Email: support@payments.novairasolution.com  |  Web: novairasolution.com', textLeft, 30);
-
-      // 3. Invoice Title & Meta (Right aligned)
+      doc.setFontSize(7.8);
+      doc.setTextColor(25, 25, 25);
+      doc.text(`Payment Date(s): ${activePaymentDate}`, rightColX + 2, buyerY + 9.2, { maxWidth: halfWidth - 4 });
+      doc.text(`Disbursed / Paid: ${formatPdfINR(totalPaidAmount)}`, rightColX + 2, buyerY + 14.2);
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(18);
-      doc.setTextColor(15, 23, 42);
-      doc.text('BULKER INVOICE', pageWidth - margin, 18, { align: 'right' });
+      doc.setTextColor(0, 0, 0);
+      doc.text(`Balance Due: ${formatPdfINR(remainingBalance)}`, rightColX + 2, buyerY + 22.5);
 
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(9);
-      doc.setTextColor(100, 116, 139);
-      doc.text(`#${invoiceNumber}`, pageWidth - margin, 23, { align: 'right' });
-
-      // Status Badge
-      const statusText = isFullyPaid
-        ? 'SETTLED & FULLY PAID'
-        : isPartiallyPaid
-        ? `PARTIAL (DUE: ₹${remainingBalance.toFixed(2)})`
-        : 'PENDING DISBURSEMENT';
-      const statusColor = isFullyPaid
-        ? [16, 185, 129]
-        : isPartiallyPaid
-        ? [234, 88, 12]
-        : [245, 158, 11];
-      const badgeWidth = isPartiallyPaid ? 60 : 48;
-      doc.setFillColor(...statusColor);
-      doc.roundedRect(pageWidth - margin - badgeWidth, 26, badgeWidth, 6, 2, 2, 'F');
-      doc.setTextColor(255, 255, 255);
-      doc.setFontSize(7);
-      doc.setFont('helvetica', 'bold');
-      doc.text(statusText, pageWidth - margin - (badgeWidth / 2), 30.2, { align: 'center' });
-
-      // Divider Line
-      doc.setDrawColor(226, 232, 240);
-      doc.setLineWidth(0.4);
-      doc.line(margin, 38, pageWidth - margin, 38);
-
-      // 4. Billed To & Payment Details Boxes (Two columns)
-      const colWidth = (pageWidth - margin * 2 - 8) / 2;
-      const boxY = 42;
-
-      // Left Box: Billed To
-      doc.setFillColor(248, 250, 252);
-      doc.roundedRect(margin, boxY, colWidth, 42, 2, 2, 'F');
-      doc.setDrawColor(226, 232, 240);
-      doc.roundedRect(margin, boxY, colWidth, 42, 2, 2, 'S');
-
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7.5);
-      doc.setTextColor(148, 163, 184);
-      doc.text('BILLED TO / BULKER DESK PARTNER', margin + 4, boxY + 6);
-
-      doc.setFontSize(10.5);
-      doc.setTextColor(15, 23, 42);
-      doc.text(bulker?.full_name || 'Bulker Desk Partner', margin + 4, boxY + 12);
-
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8);
-      doc.setTextColor(51, 65, 85);
-      doc.text(`Bulker ID: ${bulker?.bulker_id || identifier}`, margin + 4, boxY + 17);
-      if (bulker?.phone) doc.text(`Phone: ${bulker.phone}`, margin + 4, boxY + 22);
-      if (bulker?.email) doc.text(`Email: ${bulker.email}`, margin + 4, boxY + 27);
-      doc.text(`Account Mode: ${bulker?.account_type || 'Manual Mode'}`, margin + 4, boxY + 32);
-
-      // Right Box: Payment Status & Settlement
-      const rightBoxX = margin + colWidth + 8;
-      doc.setFillColor(248, 250, 252);
-      doc.roundedRect(rightBoxX, boxY, colWidth, 42, 2, 2, 'F');
-      doc.setDrawColor(226, 232, 240);
-      doc.roundedRect(rightBoxX, boxY, colWidth, 42, 2, 2, 'S');
-
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7.5);
-      doc.setTextColor(148, 163, 184);
-      doc.text('DATABASE SETTLEMENT & UTR DETAILS', rightBoxX + 4, boxY + 6);
-
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8);
-      doc.setTextColor(51, 65, 85);
-      doc.text(`Billing Cycle: ${formatMonthTitle(selectedMonth)}`, rightBoxX + 4, boxY + 12);
-      doc.text(`Disbursed / Paid: ₹${totalPaidAmount.toFixed(2)}  (Bal: ₹${remainingBalance.toFixed(2)})`, rightBoxX + 4, boxY + 17);
-      doc.text(`Payment Status: ${isFullyPaid ? 'FULLY PAID' : isPartiallyPaid ? 'PARTIALLY PAID' : 'PENDING'}`, rightBoxX + 4, boxY + 22);
-      doc.text(`Payment Method: ${paymentMethodLabels[activePaymentMethod] || activePaymentMethod}`, rightBoxX + 4, boxY + 27);
-      doc.text(`Payment Date(s): ${activePaymentDate}`, rightBoxX + 4, boxY + 32);
-      doc.text(`UTR / Ref: ${activePaymentUtr}`, rightBoxX + 4, boxY + 37);
-
-      // 5. Itemized Table with APP DATE column
+      // 4. Tally-Style Itemized Particulars Table (Serially sorted by appDate ascending)
       const tableRows = currentMonthApps.map((item, idx) => [
-        String(idx + 1).padStart(2, '0'),
+        String(idx + 1),
         `${item.appName}\nTask ID: #${item.taskId}`,
         formatKolkataDate(item.appDate),
         String(item.liveCount),
-        `₹${parseFloat(item.assignedAmount || 0).toFixed(2)}`,
-        `₹${parseFloat(item.appTotal || 0).toFixed(2)}`
+        Number(item.assignedAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+        'Review',
+        formatPdfINR(item.appTotal)
       ]);
 
       if (tableRows.length === 0) {
-        tableRows.push(['01', `Bulker Desk Operations (${formatMonthTitle(selectedMonth)})`, '—', '1', `₹${currentMonthData.grossTotal.toFixed(2)}`, `₹${currentMonthData.grossTotal.toFixed(2)}`]);
+        tableRows.push(['1', `Bulker Desk Operations (${formatMonthTitle(selectedMonth, true)})`, '—', '0', '0.00', 'Review', 'INR 0.00']);
       }
 
       autoTable(doc, {
-        startY: 90,
-        margin: { left: margin, right: margin },
-        head: [['NO.', 'APPLICATION / CAMPAIGN', 'APP DATE', 'LIVE REVIEWS', 'ASSIGNED RATE (INR)', 'GROSS TOTAL (INR)']],
+        startY: buyerY + buyerH,
+        margin: { left: margin, right: margin, bottom: 14 },
+        head: [['Sl No.', 'Description of Services', 'App Date', 'Quantity', 'Rate (INR)', 'per', 'Amount (INR)']],
         body: tableRows,
+        foot: [[
+          '',
+          'Total',
+          '',
+          String(currentMonthData.liveCount || 0),
+          '',
+          '',
+          formatPdfINR(grossTotal)
+        ]],
+        showFoot: 'lastPage',
         theme: 'grid',
         headStyles: {
-          fillColor: [15, 23, 42],
-          textColor: [255, 255, 255],
+          fillColor: [242, 242, 242],
+          textColor: [0, 0, 0],
+          fontSize: 7.5,
+          fontStyle: 'bold',
+          halign: 'center',
+          lineColor: [40, 40, 40],
+          lineWidth: 0.25
+        },
+        footStyles: {
+          fillColor: [245, 245, 245],
+          textColor: [0, 0, 0],
           fontSize: 8,
           fontStyle: 'bold',
-          halign: 'left'
+          lineColor: [40, 40, 40],
+          lineWidth: 0.25
         },
         styles: {
           font: 'helvetica',
-          fontSize: 8,
-          cellPadding: 3,
+          fontSize: 7.5,
+          textColor: [0, 0, 0],
+          cellPadding: { top: 2.2, right: 2.5, bottom: 2.2, left: 2.5 },
+          lineColor: [40, 40, 40],
+          lineWidth: 0.2,
           valign: 'middle'
         },
         columnStyles: {
-          0: { cellWidth: 10, halign: 'center' },
+          0: { cellWidth: 11, halign: 'center' },
           1: { cellWidth: 'auto', fontStyle: 'bold' },
-          2: { cellWidth: 26, halign: 'center' },
-          3: { cellWidth: 24, halign: 'center', fontStyle: 'bold', textColor: [5, 150, 105] },
-          4: { cellWidth: 32, halign: 'right' },
-          5: { cellWidth: 34, halign: 'right', fontStyle: 'bold', textColor: [15, 157, 114] }
-        },
-        alternateRowStyles: {
-          fillColor: [248, 250, 252]
+          2: { cellWidth: 23, halign: 'center' },
+          3: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
+          4: { cellWidth: 22, halign: 'right' },
+          5: { cellWidth: 15, halign: 'center' },
+          6: { cellWidth: 32, halign: 'right', fontStyle: 'bold' }
         }
       });
 
-      // 6. Summary Totals Box
-      const finalY = doc.lastAutoTable.finalY + 6;
-      const totalBoxWidth = 88;
-      const totalBoxX = pageWidth - margin - totalBoxWidth;
+      // 5. Bottom Tally Footer Grid: Amount in Words + Settlement Summary + Signatory
+      let curY = doc.lastAutoTable.finalY;
+      const wordsBoxH = 14;
+      const summaryBoxH = 28;
+      const signBoxH = 26;
+      const neededHeight = wordsBoxH + summaryBoxH + signBoxH + 10;
 
-      doc.setFillColor(241, 245, 249);
-      doc.roundedRect(totalBoxX, finalY, totalBoxWidth, 34, 2, 2, 'F');
-      doc.setDrawColor(203, 213, 225);
-      doc.roundedRect(totalBoxX, finalY, totalBoxWidth, 34, 2, 2, 'S');
+      if (curY + neededHeight > pageHeight - margin) {
+        doc.addPage();
+        curY = margin;
+      }
 
+      // Amount Chargeable (in words)
+      drawThinRect(margin, curY, contentWidth, wordsBoxH);
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(7.5);
-      doc.setTextColor(71, 85, 105);
-      doc.text('Total Verified Live Reviews:', totalBoxX + 4, finalY + 6);
-      doc.setFont('helvetica', 'bold');
-      doc.text(String(currentMonthData.liveCount), totalBoxX + totalBoxWidth - 4, finalY + 6, { align: 'right' });
-
-      doc.setFont('helvetica', 'normal');
-      doc.text('Total Gross Billed:', totalBoxX + 4, finalY + 12);
-      doc.setFont('helvetica', 'bold');
-      doc.text(`₹${grossTotal.toFixed(2)}`, totalBoxX + totalBoxWidth - 4, finalY + 12, { align: 'right' });
-
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(22, 163, 74);
-      doc.text('Paid / Disbursed So Far:', totalBoxX + 4, finalY + 18);
-      doc.setFont('helvetica', 'bold');
-      doc.text(`- ₹${totalPaidAmount.toFixed(2)}`, totalBoxX + totalBoxWidth - 4, finalY + 18, { align: 'right' });
-
-      doc.setDrawColor(203, 213, 225);
-      doc.line(totalBoxX + 4, finalY + 22, totalBoxX + totalBoxWidth - 4, finalY + 22);
+      doc.setFontSize(7);
+      doc.setTextColor(60, 60, 60);
+      doc.text('Amount Chargeable (in words)', margin + 3, curY + 4.2);
+      doc.setFont('helvetica', 'italic');
+      doc.text('E. & O.E.', margin + contentWidth - 3, curY + 4.2, { align: 'right' });
 
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8.5);
-      doc.setTextColor(remainingBalance > 0.01 ? 220 : 15, remainingBalance > 0.01 ? 38 : 157, remainingBalance > 0.01 ? 38 : 114);
-      doc.text(remainingBalance > 0.01 ? 'OUTSTANDING DUE:' : 'NET BALANCE DUE:', totalBoxX + 4, finalY + 28);
-      doc.setFontSize(10.5);
-      doc.text(`₹${remainingBalance.toFixed(2)}`, totalBoxX + totalBoxWidth - 4, finalY + 28, { align: 'right' });
+      doc.setTextColor(0, 0, 0);
+      doc.text(amountToIndianWords(grossTotal), margin + 3, curY + 9.8, { maxWidth: contentWidth - 6 });
+      curY += wordsBoxH;
 
-      // 7. Terms & Compliance Note Box
-      const notesY = Math.max(finalY + 40, doc.lastAutoTable.finalY + 42);
-      doc.setFillColor(248, 250, 252);
-      doc.roundedRect(margin, notesY, pageWidth - margin * 2, 22, 2, 2, 'F');
-      doc.setDrawColor(226, 232, 240);
-      doc.roundedRect(margin, notesY, pageWidth - margin * 2, 22, 2, 2, 'S');
+      // Settlement Summary Row (Left: Payment History, Right: Totals)
+      drawThinRect(margin, curY, contentWidth, summaryBoxH);
+      drawThinLine(rightColX, curY, rightColX, curY + summaryBoxH);
 
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(7.5);
-      doc.setTextColor(15, 23, 42);
-      doc.text('TERMS & SETTLEMENT COMPLIANCE STATEMENT:', margin + 4, notesY + 5);
+      doc.setTextColor(0, 0, 0);
+      doc.text('Payment / Settlement Summary', margin + 3, curY + 5);
 
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(7);
-      doc.setTextColor(71, 85, 105);
-      doc.text(
-        '1. This monthly bill is dynamically computed under Manual Billing mode based on live verified reviews.\n' +
-        `2. Disbursed via ${paymentMethodLabels[activePaymentMethod] || activePaymentMethod} with reference/UTR: ${activePaymentUtr}.\n` +
-        '3. This is an authenticated, tamper-proof corporate statement generated by Novaira Business Solutions V2.1.',
-        margin + 4,
-        notesY + 10
-      );
+      doc.setFontSize(7.2);
+      doc.setTextColor(30, 30, 30);
+      if (matchedPaymentTransactions.length === 0) {
+        doc.text('No settlement payments recorded yet for this billing cycle.', margin + 3, curY + 10.5);
+      } else {
+        matchedPaymentTransactions.slice(0, 4).forEach((tx, idx) => {
+          const pDate = tx.created_at ? formatKolkataDate(tx.created_at) : '—';
+          const pAmt = formatPdfINR(tx.amount);
+          const pUtr = tx.utr_id || tx.payout_details?.utr_number || tx.transaction_id || '-';
+          doc.text(`${idx + 1}. ${pDate}  |  ${pAmt}  |  Ref: ${pUtr}`, margin + 3, curY + 10 + idx * 4.5, {
+            maxWidth: halfWidth - 6
+          });
+        });
+      }
 
-      // 8. Signatory & Authenticity Seal (Bottom)
-      const sigY = pageHeight - 26;
-      doc.setDrawColor(226, 232, 240);
-      doc.setLineWidth(0.3);
-      doc.line(margin, sigY, pageWidth - margin, sigY);
+      // Right: Totals Table (strictly no Tax/GST)
+      const labelX = rightColX + 3;
+      const valueX = margin + contentWidth - 3;
 
-      doc.setFont('helvetica', 'italic');
-      doc.setFontSize(7);
-      doc.setTextColor(148, 163, 184);
-      doc.text('Authenticated computer-generated invoice document. Valid without physical signature.', margin, sigY + 6);
-      doc.text(`Generated on: ${new Date().toLocaleString('en-IN')}`, margin, sigY + 10);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.8);
+      doc.setTextColor(30, 30, 30);
+      doc.text('Gross Invoice Total', labelX, curY + 6);
+      doc.setFont('helvetica', 'bold');
+      doc.text(formatPdfINR(grossTotal), valueX, curY + 6, { align: 'right' });
+
+      doc.setFont('helvetica', 'normal');
+      doc.text('Less: Paid / Disbursed', labelX, curY + 11.5);
+      doc.setFont('helvetica', 'bold');
+      doc.text(`- ${formatPdfINR(totalPaidAmount)}`, valueX, curY + 11.5, { align: 'right' });
+
+      const balanceLineY = curY + 16;
+      drawThinLine(rightColX, balanceLineY, margin + contentWidth, balanceLineY);
 
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8);
-      doc.setTextColor(15, 23, 42);
-      doc.text('AUTHORIZED SIGNATORY', pageWidth - margin, sigY + 6, { align: 'right' });
+      doc.setFontSize(8.5);
+      doc.setTextColor(0, 0, 0);
+      doc.text('Net Balance Due', labelX, balanceLineY + 6.5);
+      doc.text(formatPdfINR(remainingBalance), valueX, balanceLineY + 6.5, { align: 'right' });
+
+      curY += summaryBoxH;
+
+      // Declaration & Authorised Signatory Row
+      drawThinRect(margin, curY, contentWidth, signBoxH);
+      drawThinLine(rightColX, curY, rightColX, curY + signBoxH);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.setTextColor(0, 0, 0);
+      doc.text('Declaration', margin + 3, curY + 5.5);
+
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(7);
-      doc.setTextColor(100, 116, 139);
-      doc.text('Novaira Global Business Solutions Pvt. Ltd.', pageWidth - margin, sigY + 10, { align: 'right' });
+      doc.setFontSize(7.2);
+      doc.setTextColor(40, 40, 40);
+      doc.text(
+        'We declare that this invoice shows the actual value of the services described and that all particulars are true and correct.',
+        margin + 3,
+        curY + 10.5,
+        { maxWidth: halfWidth - 6 }
+      );
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.8);
+      doc.setTextColor(0, 0, 0);
+      doc.text('for Novaira Global Business Solutions Pvt. Ltd.', margin + contentWidth - 3, curY + 6, { align: 'right' });
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      doc.text('Authorised Signatory', margin + contentWidth - 3, curY + signBoxH - 4, { align: 'right' });
+
+      // Footer note + Page Numbers on every page
+      const totalPages = doc.internal.getNumberOfPages();
+      for (let p = 1; p <= totalPages; p++) {
+        doc.setPage(p);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7);
+        doc.setTextColor(80, 80, 80);
+        doc.text('This is a Computer Generated Invoice', pageWidth / 2, pageHeight - 5, { align: 'center' });
+        if (totalPages > 1) {
+          doc.text(`Page ${p} of ${totalPages}`, pageWidth - margin, pageHeight - 5, { align: 'right' });
+        }
+      }
 
       // Save PDF file
       const fileName = `Novaira_Invoice_${cleanBulkerCode}_${selectedMonth || 'Statement'}.pdf`;

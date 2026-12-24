@@ -119,17 +119,12 @@ export const getBulkerFinances = async ({ forceRefresh = false } = {}) => {
         ),
       );
 
-      // STEP 2: Concurrently fetch Billing History, Apps, and Counts
-      const [histRes, appsRes, txCountRes, revCountRes] = await Promise.all([
+      // STEP 2: Concurrently fetch Billing History, Counts, and paginated Apps
+      const [histRes, txCountRes, revCountRes] = await Promise.all([
         supabase
           .from('bulker_billing_history')
           .select('bulker_id, change_mode, change_date_time')
           .order('change_date_time', { ascending: true }),
-
-        supabase
-          .from('apps')
-          .select('id, app_name, task_id, members_reward, assigned_bulkers, app_date, created_at')
-          .range(0, 4999),
 
         // Count of bulker transactions
         supabase
@@ -144,6 +139,25 @@ export const getBulkerFinances = async ({ forceRefresh = false } = {}) => {
           .in('status', ['Live', 'Approved'])
           .not('bulker_id', 'is', null),
       ]);
+
+      // Fetch ALL apps in 1000-row chunks to bypass Supabase PostgREST row cap
+      let appsAll = [];
+      let appFrom = 0;
+      const appStep = 1000;
+      while (true) {
+        const { data: appPage, error: appErr } = await supabase
+          .from('apps')
+          .select('id, app_name, task_id, members_reward, assigned_bulkers, app_date, created_at')
+          .order('app_date', { ascending: true, nullsFirst: false })
+          .order('id', { ascending: true })
+          .range(appFrom, appFrom + appStep - 1);
+
+        if (appErr) throw appErr;
+        appsAll = appsAll.concat(appPage || []);
+        if (!appPage || appPage.length < appStep) break;
+        appFrom += appStep;
+      }
+      const appsRes = { data: appsAll };
 
       const billingHistoryAll = histRes.data || [];
       const totalTxCount = txCountRes.count || 0;
