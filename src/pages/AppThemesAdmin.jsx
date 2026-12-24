@@ -504,6 +504,9 @@ export default function AppThemesAdmin() {
                 <Grid size={{ xs: 12 }}>
                   <TextField fullWidth label="Full-Page Background Image / GIF URL (https://)" placeholder="https://your-cdn.com/winter-snow-bg.gif" value={form.config.bg_image_url || ''} onChange={(e) => updateConfig('bg_image_url', e.target.value)} />
                 </Grid>
+                <Grid size={{ xs: 12 }}>
+                  <TextField fullWidth label="Card Background Texture / Image URL (https:// optional)" placeholder="https://your-cdn.com/frosted-card-bg.webp" value={form.config.card_bg_image_url || ''} onChange={(e) => updateConfig('card_bg_image_url', e.target.value)} />
+                </Grid>
                 <Grid size={{ xs: 12, sm: 6 }}>
                   <TextField fullWidth label="Seasonal Zone Name (replaces Games Hub)" placeholder="Christmas Zone" value={form.config.zone_title || ''} onChange={(e) => updateConfig('zone_title', e.target.value.slice(0, 40))} />
                 </Grid>
