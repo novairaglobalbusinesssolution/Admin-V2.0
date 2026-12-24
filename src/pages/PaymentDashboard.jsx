@@ -642,9 +642,9 @@ export default function PaymentDashboard() {
 
         <Grid item xs={12} sm={6} lg={3}>
           <FinTechKpiCard
-            title="Total Processed"
+            title="Total Coming"
             value={formatMoney(summary.totalProcessed)}
-            helper="Gross transaction volume"
+            helper="Total incoming (Credit only)"
             icon={<TrendingUpIcon fontSize="small" />}
             color="#3b82f6"
             loading={summaryUpdating}

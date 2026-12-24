@@ -21,12 +21,32 @@ const formatDate = (value) => {
 const isIgnoredStatus = (status) => ['cancelled', 'rejected', 'failed'].includes(normalizeString(status).toLowerCase());
 
 export async function fetchPaymentDashboardData() {
-  const [companyRes, withdrawalsRes] = await Promise.all([
-    supabase
-      .from('company_fund_transactions')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .order('id', { ascending: false }),
+  // Fetch ALL company fund transactions in 1000-row chunks (avoids Supabase PostgREST row cap)
+  const fetchAllCompanyTransactions = async () => {
+    let allRows = [];
+    let from = 0;
+    const step = 1000;
+    while (true) {
+      const { data, error } = await supabase
+        .from('company_fund_transactions')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, from + step - 1);
+
+      if (error && error.code !== '42P01') {
+        throw error;
+      }
+      if (!data || data.length === 0) break;
+      allRows = allRows.concat(data);
+      if (data.length < step) break;
+      from += step;
+    }
+    return allRows;
+  };
+
+  const [companyTransactions, withdrawalsRes] = await Promise.all([
+    fetchAllCompanyTransactions(),
     supabase
       .from('individual_wallet_transactions')
       .select('amount')
@@ -35,11 +55,6 @@ export async function fetchPaymentDashboardData() {
       .ilike('description', 'Withdrawal:%')
   ]);
 
-  if (companyRes.error && companyRes.error.code !== '42P01') {
-    throw companyRes.error;
-  }
-
-  const companyTransactions = Array.isArray(companyRes.data) ? companyRes.data : [];
   const pendingWithdrawalRows = Array.isArray(withdrawalsRes.data) ? withdrawalsRes.data : [];
 
   const currentCompanyBalance = companyTransactions.reduce((sum, tx) => {
@@ -60,8 +75,10 @@ export async function fetchPaymentDashboardData() {
   const totalWithdrawalRequests = pendingWithdrawalRows.length;
   const pendingWithdrawalAmount = pendingWithdrawalRows.reduce((sum, tx) => sum + normalizeAmount(tx.amount), 0);
 
+  // Total incoming (Credit only) — never double-counts outgoing Debits
   const totalProcessed = companyTransactions.reduce((sum, tx) => {
     if (isIgnoredStatus(tx.status) || !isSuccessfulStatus(tx.status)) return sum;
+    if (normalizeString(tx.transaction_type).toLowerCase() !== 'credit') return sum;
     return sum + normalizeAmount(tx.amount);
   }, 0);
 
