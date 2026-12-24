@@ -320,12 +320,8 @@ export async function buildReferralBonusTransactions({
     if (!referrerProfile) return;
 
     const earnerBulkerId = profile?.bulker_id || memberByKey[earnerKey]?.bulker_id;
-    const isPratik = isPratik1(earnerBulkerId);
-    const bulkerDesk = findBulkerDesk(earnerBulkerId);
-    const rawAccountType = String(bulkerDesk?.account_type || '').trim().toLowerCase();
-    const isWalletSystem = rawAccountType === '' || rawAccountType === 'wallet system';
-
-    if (!isPratik && !isWalletSystem) return;
+    // Referral bonus is strictly for PRATIK1 bulker members only
+    if (!isPratik1(earnerBulkerId)) return;
 
     const canonicalEarnerId = normalizeId(profile?.earner_id) || normalizeId(rawEarnerId);
     const canonicalReferrerId = normalizeId(referrerProfile.earner_id);

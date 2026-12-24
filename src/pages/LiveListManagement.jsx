@@ -292,20 +292,13 @@ export default function LiveListManagement() {
             }
           }
 
-          // Real-time Referral Eligibility (matches buildReferralBonusTransactions 100%)
+          // Real-time Referral Eligibility: strictly PRATIK1 bulker members only (matches buildReferralBonusTransactions 100%)
           const rawRefId = normalizeId(earnerProfile?.referral_code);
           const refKey = normalizeKey(rawRefId);
           const earnerKey = normalizeKey(m.earner_id);
           const referrerProfile = (refKey && refKey !== earnerKey) ? profileMapByKey[refKey] : null;
           const effectiveBulkerId = earnerProfile?.bulker_id || m.bulker_id;
-          const effectiveBulkerShort = getShortBulkerCode(effectiveBulkerId);
-          const effectiveDesk = bMatch || (loadedBulkerDesks || []).find(b =>
-            getShortBulkerCode(b.bulker_id) === effectiveBulkerShort ||
-            normalizeId(b.bulker_id).toLowerCase() === normalizeId(effectiveBulkerId).toLowerCase()
-          );
-          const rawAccType = String(effectiveDesk?.account_type || '').trim().toLowerCase();
-          const isWalletSystem = rawAccType === '' || rawAccType === 'wallet system';
-          const isReferralEligible = Boolean(referrerProfile && (isPratik1(effectiveBulkerId) || isWalletSystem));
+          const isReferralEligible = Boolean(referrerProfile && isPratik1(effectiveBulkerId));
           const referrerName = referrerProfile
             ? (`${referrerProfile.first_name || ''} ${referrerProfile.last_name || ''}`.trim() || referrerProfile.earner_id.split('/').pop())
             : '';
