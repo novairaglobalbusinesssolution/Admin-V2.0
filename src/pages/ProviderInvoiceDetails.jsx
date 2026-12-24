@@ -129,14 +129,24 @@ export default function ProviderInvoiceDetails() {
 
       const targetVariants = getProviderIdVariants(pData?.provider_id || identifier);
 
-      // 2. Fetch Apps sponsored by this provider
-      const { data: appsData, error: aErr } = await supabase
-        .from('apps')
-        .select('id, app_name, app_package, task_id, sponsor_type, sponsor_id, sponsor_amount, members_reward, app_date, created_at')
-        .eq('sponsor_type', 'Provider')
-        .range(0, 4999);
+      // 2. Fetch ALL apps sponsored by this provider (paginated in 1000-row chunks to bypass Supabase PostgREST row cap)
+      let appsData = [];
+      let appFrom = 0;
+      const appStep = 1000;
+      while (true) {
+        const { data: appPage, error: aErr } = await supabase
+          .from('apps')
+          .select('id, app_name, app_package, task_id, sponsor_type, sponsor_id, sponsor_amount, members_reward, app_date, created_at')
+          .eq('sponsor_type', 'Provider')
+          .order('app_date', { ascending: true, nullsFirst: false })
+          .order('id', { ascending: true })
+          .range(appFrom, appFrom + appStep - 1);
 
-      if (aErr) throw aErr;
+        if (aErr) throw aErr;
+        appsData = appsData.concat(appPage || []);
+        if (!appPage || appPage.length < appStep) break;
+        appFrom += appStep;
+      }
 
       const providerApps = (appsData || []).filter((a) => {
         if (!a.sponsor_id) return false;
@@ -229,7 +239,14 @@ export default function ProviderInvoiceDetails() {
     apps: {}
   };
 
-  const currentMonthApps = Object.values(currentMonthData.apps);
+  const currentMonthApps = useMemo(() => {
+    return Object.values(currentMonthData.apps).sort((a, b) => {
+      const dateA = a.appDate ? new Date(a.appDate).getTime() : 0;
+      const dateB = b.appDate ? new Date(b.appDate).getTime() : 0;
+      if (dateA !== dateB) return dateA - dateB;
+      return String(a.taskId || '').localeCompare(String(b.taskId || ''), undefined, { numeric: true });
+    });
+  }, [currentMonthData.apps]);
 
   // Corporate Invoice Number
   const cleanProviderCode = (provider?.provider_id || identifier || 'PRV1').replace(/[^a-zA-Z0-9]/g, '');

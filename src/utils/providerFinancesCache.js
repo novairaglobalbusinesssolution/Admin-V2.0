@@ -88,15 +88,26 @@ export const getProviderFinances = async ({ forceRefresh = false } = {}) => {
       if (pErr) throw pErr;
       const providersList = pData || [];
 
-      // 2. Fetch all apps sponsored by providers
-      const { data: appsData, error: aErr } = await supabase
-        .from('apps')
-        .select('id, app_name, app_package, task_id, sponsor_type, sponsor_id, sponsor_amount, members_reward, app_date, created_at')
-        .eq('sponsor_type', 'Provider')
-        .range(0, 4999);
+      // 2. Fetch ALL apps sponsored by providers (paginated in 1000-row chunks to bypass Supabase PostgREST row cap)
+      let appsData = [];
+      let appFrom = 0;
+      const appStep = 1000;
+      while (true) {
+        const { data: appPage, error: aErr } = await supabase
+          .from('apps')
+          .select('id, app_name, app_package, task_id, sponsor_type, sponsor_id, sponsor_amount, members_reward, app_date, created_at')
+          .eq('sponsor_type', 'Provider')
+          .order('app_date', { ascending: true, nullsFirst: false })
+          .order('id', { ascending: true })
+          .range(appFrom, appFrom + appStep - 1);
 
-      if (aErr) throw aErr;
-      const providerApps = appsData || [];
+        if (aErr) throw aErr;
+        appsData = appsData.concat(appPage || []);
+        if (!appPage || appPage.length < appStep) break;
+        appFrom += appStep;
+      }
+
+      const providerApps = appsData;
       const providerAppIds = providerApps.map((a) => a.id);
 
       // 3. Concurrently fetch reviews and transactions
