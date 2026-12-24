@@ -1,1003 +1,1021 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Typography,
   Card,
-  CardContent,
   Box,
   useTheme,
   Avatar,
-  CircularProgress,
   Divider,
-  List,
-  ListItem,
-  ListItemAvatar,
-  ListItemText,
   Skeleton,
   Button,
   IconButton,
   Chip,
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions,
-  TextField,
-  FormControlLabel,
-  Switch,
   LinearProgress,
   Grid,
   Tooltip,
+  Paper,
 } from '@mui/material';
 import { useNavigate } from 'react-router-dom';
 
-// Material Icons
+// Icons
 import GroupIcon from '@mui/icons-material/Group';
 import AppsIcon from '@mui/icons-material/Apps';
-import PersonAddIcon from '@mui/icons-material/PersonAdd';
 import BusinessIcon from '@mui/icons-material/Business';
-import EmailOutlinedIcon from '@mui/icons-material/EmailOutlined';
-import OpenInNewOutlinedIcon from '@mui/icons-material/OpenInNewOutlined';
-import AccessTimeOutlinedIcon from '@mui/icons-material/AccessTimeOutlined';
-import CheckCircleOutlineOutlinedIcon from '@mui/icons-material/CheckCircleOutlineOutlined';
+import StorefrontIcon from '@mui/icons-material/Storefront';
+import HandshakeIcon from '@mui/icons-material/Handshake';
 import RateReviewIcon from '@mui/icons-material/RateReview';
 import AccountBalanceWalletIcon from '@mui/icons-material/AccountBalanceWallet';
-import TuneIcon from '@mui/icons-material/Tune';
 import RefreshIcon from '@mui/icons-material/Refresh';
-import EditNoteIcon from '@mui/icons-material/EditNote';
-import SaveIcon from '@mui/icons-material/Save';
 import TrendingUpIcon from '@mui/icons-material/TrendingUp';
-import RocketLaunchIcon from '@mui/icons-material/RocketLaunch';
+import TrendingDownIcon from '@mui/icons-material/TrendingDown';
 import CampaignIcon from '@mui/icons-material/Campaign';
-import ForumIcon from '@mui/icons-material/Forum';
-import MonitorHeartIcon from '@mui/icons-material/MonitorHeart';
-import FlagIcon from '@mui/icons-material/Flag';
-import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
-import CloseIcon from '@mui/icons-material/Close';
 import LibraryAddIcon from '@mui/icons-material/LibraryAdd';
+import FactCheckIcon from '@mui/icons-material/FactCheck';
+import ReceiptLongIcon from '@mui/icons-material/ReceiptLong';
+import CardGiftcardIcon from '@mui/icons-material/CardGiftcard';
+import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
+import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutlineOutlined';
+import AccessTimeOutlinedIcon from '@mui/icons-material/AccessTimeOutlined';
+import RequestQuoteIcon from '@mui/icons-material/RequestQuote';
+import BarChartIcon from '@mui/icons-material/BarChart';
+import TodayIcon from '@mui/icons-material/Today';
 
 import { supabase } from '../supabaseClient';
 
+const IST_TZ = 'Asia/Kolkata';
+
+const getKolkataDayKey = (value = new Date()) => {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: IST_TZ,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(value));
+  } catch {
+    return '';
+  }
+};
+
+const getKolkataStartIso = (daysAgo = 0) => {
+  const nowKey = getKolkataDayKey(new Date());
+  const [y, m, d] = nowKey.split('-').map(Number);
+  const utc = Date.UTC(y, m - 1, d - daysAgo, 0, 0, 0) - 5.5 * 60 * 60 * 1000;
+  return new Date(utc).toISOString();
+};
+
+const formatINR = (val) =>
+  new Intl.NumberFormat('en-IN', {
+    style: 'currency',
+    currency: 'INR',
+    maximumFractionDigits: Number(val) % 1 === 0 ? 0 : 2,
+  }).format(Number(val) || 0);
+
+const formatShortINR = (val) => {
+  const n = Number(val) || 0;
+  if (n >= 100000) return `₹${(n / 100000).toFixed(1)}L`;
+  if (n >= 1000) return `₹${(n / 1000).toFixed(1)}k`;
+  return `₹${n.toFixed(0)}`;
+};
+
 const timeAgo = (dateStr) => {
   if (!dateStr) return '';
-  const date = new Date(dateStr);
-  const seconds = Math.floor((new Date() - date) / 1000);
-  if (seconds < 60) return `${Math.max(1, Math.floor(seconds))}s ago`;
+  const seconds = Math.floor((Date.now() - new Date(dateStr).getTime()) / 1000);
+  if (seconds < 60) return `${Math.max(1, seconds)}s ago`;
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return `${minutes}m ago`;
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  return `${days}d ago`;
+  return `${Math.floor(hours / 24)}d ago`;
 };
 
-// Default Custom Preferences for Admin
-const DEFAULT_PREFS = {
-  showStatsRow: true,
-  showBriefing: true,
-  showQuickActions: true,
-  showRecentUsers: true,
-  showRecentApps: true,
-  targetGoalUsers: 5000,
-  adminNotes: 'Daily Operations Focus: Monitor withdrawal queue at 3 PM. Verify newly uploaded app task packages and ensure community chat moderation is active.',
-};
+const isSuccessStatus = (s) =>
+  ['completed', 'success', 'successful'].includes(String(s || '').trim().toLowerCase());
+
+async function fetchAllRows(buildQuery, step = 1000) {
+  let rows = [];
+  let from = 0;
+  while (true) {
+    const { data, error } = await buildQuery().range(from, from + step - 1);
+    if (error) {
+      if (error.code === '42P01') return rows;
+      throw error;
+    }
+    if (!data || data.length === 0) break;
+    rows = rows.concat(data);
+    if (data.length < step) break;
+    from += step;
+  }
+  return rows;
+}
+
+const RANGE_OPTIONS = [
+  { key: 'today', label: 'Today' },
+  { key: '7d', label: '7 Days' },
+  { key: '30d', label: '30 Days' },
+  { key: 'all', label: 'All Time' },
+];
 
 export default function Dashboard() {
   const theme = useTheme();
   const navigate = useNavigate();
   const isDark = theme.palette.mode === 'dark';
 
-  // State
-  const [stats, setStats] = useState({
+  const [loading, setLoading] = useState(true);
+  const [range, setRange] = useState('today');
+  const [lastRefreshed, setLastRefreshed] = useState(new Date());
+
+  const [finance, setFinance] = useState({
+    companyBalance: 0,
+    totalComing: 0,
+    totalGoing: 0,
+    pendingWithdrawalsCount: 0,
+    pendingWithdrawalsAmount: 0,
+  });
+
+  const [entities, setEntities] = useState({
     users: 0,
     apps: 0,
     bulkers: 0,
+    providers: 0,
     clients: 0,
-    pendingReviews: 0,
-    pendingWithdrawals: 0,
   });
+
+  const [reviewBreakdown, setReviewBreakdown] = useState({
+    live: 0,
+    underReview: 0,
+    notLive: 0,
+  });
+
+  const [rangeStats, setRangeStats] = useState({
+    newUsers: 0,
+    appsAdded: 0,
+    liveReviews: 0,
+    underReview: 0,
+    referralCount: 0,
+    referralAmount: 0,
+    walletCreditsAmount: 0,
+    walletCreditsCount: 0,
+  });
+
+  const [trend7d, setTrend7d] = useState([]);
   const [recentUsers, setRecentUsers] = useState([]);
   const [recentApps, setRecentApps] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [lastRefreshed, setLastRefreshed] = useState(new Date());
 
-  // Preferences & Custom Data
-  const [prefs, setPrefs] = useState(() => {
-    try {
-      const saved = localStorage.getItem('novaira_dashboard_prefs');
-      return saved ? { ...DEFAULT_PREFS, ...JSON.parse(saved) } : DEFAULT_PREFS;
-    } catch {
-      return DEFAULT_PREFS;
-    }
-  });
-
-  // Customize Modal State
-  const [customizerOpen, setCustomizerOpen] = useState(false);
-  const [tempPrefs, setTempPrefs] = useState(prefs);
-
-  // Inline Note Edit State
-  const [editingNotes, setEditingNotes] = useState(false);
-  const [noteDraft, setNoteDraft] = useState(prefs.adminNotes);
-
-  const savePrefs = (newPrefs) => {
-    setPrefs(newPrefs);
-    localStorage.setItem('novaira_dashboard_prefs', JSON.stringify(newPrefs));
+  // Card styling helper
+  const glassCard = {
+    borderRadius: '18px',
+    bgcolor: isDark ? 'rgba(15, 23, 42, 0.7)' : 'rgba(255, 255, 255, 0.92)',
+    backdropFilter: 'blur(16px)',
+    border: isDark ? '1px solid rgba(255,255,255,0.08)' : '1px solid rgba(15,23,42,0.08)',
+    boxShadow: isDark ? 'none' : '0 4px 20px rgba(15,23,42,0.04)',
   };
 
-  const fetchDashboardData = async () => {
+  const fetchDashboard = useCallback(async (activeRange = range) => {
     setLoading(true);
     try {
+      const startIso =
+        activeRange === 'today'
+          ? getKolkataStartIso(0)
+          : activeRange === '7d'
+          ? getKolkataStartIso(6)
+          : activeRange === '30d'
+          ? getKolkataStartIso(29)
+          : null;
+
+      const trendStartIso = getKolkataStartIso(6);
+
+      // Build range-scoped queries
+      const rangeUsersQ = () => {
+        let q = supabase.from('profiles').select('*', { count: 'exact', head: true });
+        if (startIso) q = q.gte('created_at', startIso);
+        return q;
+      };
+      const rangeAppsQ = () => {
+        let q = supabase.from('apps').select('*', { count: 'exact', head: true });
+        if (startIso) q = q.gte('created_at', startIso);
+        return q;
+      };
+      const rangeLiveQ = () => {
+        let q = supabase.from('review_submit_data').select('*', { count: 'exact', head: true }).in('status', ['Live', 'Approved']);
+        if (startIso) q = q.gte('submitted_at', startIso);
+        return q;
+      };
+      const rangePendingQ = () => {
+        let q = supabase.from('review_submit_data').select('*', { count: 'exact', head: true }).eq('status', 'Under Review');
+        if (startIso) q = q.gte('submitted_at', startIso);
+        return q;
+      };
+
       const [
         usersRes,
         appsRes,
         bulkersRes,
+        providersRes,
         clientsRes,
-        reviewsRes,
-        withRes,
+        liveAllRes,
+        underAllRes,
+        notLiveAllRes,
+        pendingWdRes,
+        companyTxns,
+        rangeUsersRes,
+        rangeAppsRes,
+        rangeLiveRes,
+        rangePendingRes,
+        trendReviews,
+        rangeWalletTxns,
         latestUsersRes,
         latestAppsRes,
       ] = await Promise.all([
         supabase.from('profiles').select('*', { count: 'exact', head: true }),
         supabase.from('apps').select('*', { count: 'exact', head: true }),
         supabase.from('bulker_desks').select('*', { count: 'exact', head: true }),
+        supabase.from('providers').select('*', { count: 'exact', head: true }),
         supabase.from('clients').select('*', { count: 'exact', head: true }),
+        supabase.from('review_submit_data').select('*', { count: 'exact', head: true }).in('status', ['Live', 'Approved']),
         supabase.from('review_submit_data').select('*', { count: 'exact', head: true }).eq('status', 'Under Review'),
-        supabase.from('individual_wallet_transactions').select('*', { count: 'exact', head: true }).eq('status', 'Pending').eq('transaction_type', 'Debit'),
-        supabase.from('profiles').select('earner_id, first_name, last_name, email, created_at, status').order('created_at', { ascending: false }).limit(6),
-        supabase.from('apps').select('task_id, app_name, app_package, created_at, status').order('created_at', { ascending: false }).limit(6),
+        supabase.from('review_submit_data').select('*', { count: 'exact', head: true }).eq('status', 'Not Live'),
+        supabase
+          .from('individual_wallet_transactions')
+          .select('amount')
+          .eq('status', 'Pending')
+          .eq('transaction_type', 'Debit')
+          .ilike('description', 'Withdrawal:%'),
+        fetchAllRows(() =>
+          supabase
+            .from('company_fund_transactions')
+            .select('transaction_type, amount, status')
+            .order('created_at', { ascending: false })
+        ),
+        rangeUsersQ(),
+        rangeAppsQ(),
+        rangeLiveQ(),
+        rangePendingQ(),
+        fetchAllRows(() =>
+          supabase
+            .from('review_submit_data')
+            .select('submitted_at, status')
+            .gte('submitted_at', trendStartIso)
+            .in('status', ['Live', 'Approved'])
+            .order('submitted_at', { ascending: true })
+        ),
+        fetchAllRows(() => {
+          let q = supabase
+            .from('individual_wallet_transactions')
+            .select('amount, transaction_type, description, status, created_at')
+            .eq('transaction_type', 'Credit')
+            .order('created_at', { ascending: true });
+          q = q.gte('created_at', startIso && startIso < trendStartIso ? startIso : (startIso || trendStartIso));
+          return q;
+        }),
+        supabase
+          .from('profiles')
+          .select('earner_id, first_name, last_name, created_at, status')
+          .order('created_at', { ascending: false })
+          .limit(6),
+        supabase
+          .from('apps')
+          .select('task_id, app_name, sponsor_amount, members_reward, created_at, status')
+          .order('created_at', { ascending: false })
+          .limit(6),
       ]);
 
-      setStats({
+      // Finance totals (Credit-only for Total Coming)
+      let totalComing = 0;
+      let totalGoing = 0;
+      companyTxns.forEach((tx) => {
+        if (!isSuccessStatus(tx.status)) return;
+        const amt = Number(tx.amount) || 0;
+        const type = String(tx.transaction_type || '').trim().toLowerCase();
+        if (type === 'credit') totalComing += amt;
+        else if (type === 'debit') totalGoing += amt;
+      });
+
+      const wdRows = pendingWdRes.data || [];
+      const pendingWithdrawalsAmount = wdRows.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+
+      setFinance({
+        companyBalance: totalComing - totalGoing,
+        totalComing,
+        totalGoing,
+        pendingWithdrawalsCount: wdRows.length,
+        pendingWithdrawalsAmount,
+      });
+
+      setEntities({
         users: usersRes.count || 0,
         apps: appsRes.count || 0,
         bulkers: bulkersRes.count || 0,
+        providers: providersRes.count || 0,
         clients: clientsRes.count || 0,
-        pendingReviews: reviewsRes.count || 0,
-        pendingWithdrawals: withRes.count || 0,
       });
 
-      if (latestUsersRes.data) setRecentUsers(latestUsersRes.data);
-      if (latestAppsRes.data) setRecentApps(latestAppsRes.data);
+      setReviewBreakdown({
+        live: liveAllRes.count || 0,
+        underReview: underAllRes.count || 0,
+        notLive: notLiveAllRes.count || 0,
+      });
+
+      // Range wallet credits & referrals (for all-time fallback, show fetched counts or query summary)
+      let referralCount = 0;
+      let referralAmount = 0;
+      let walletCreditsAmount = 0;
+      let walletCreditsCount = 0;
+
+      // 7-day trend buckets (IST)
+      const trendMap = {};
+      const dayKeys = [];
+      for (let i = 6; i >= 0; i--) {
+        const iso = getKolkataStartIso(i);
+        const key = getKolkataDayKey(iso);
+        const label = new Date(iso).toLocaleDateString('en-IN', {
+          timeZone: IST_TZ,
+          day: '2-digit',
+          month: 'short',
+        });
+        dayKeys.push(key);
+        trendMap[key] = { key, label, live: 0, payout: 0 };
+      }
+
+      trendReviews.forEach((r) => {
+        const k = getKolkataDayKey(r.submitted_at);
+        if (trendMap[k]) trendMap[k].live += 1;
+      });
+
+      rangeWalletTxns.forEach((tx) => {
+        if (!isSuccessStatus(tx.status)) return;
+        const amt = Number(tx.amount) || 0;
+        const desc = String(tx.description || '').toLowerCase();
+        const k = getKolkataDayKey(tx.created_at);
+        if (trendMap[k]) trendMap[k].payout += amt;
+
+        if (!startIso || tx.created_at >= startIso) {
+          walletCreditsAmount += amt;
+          walletCreditsCount += 1;
+          if (desc.includes('referral')) {
+            referralCount += 1;
+            referralAmount += amt;
+          }
+        }
+      });
+
+      setRangeStats({
+        newUsers: rangeUsersRes.count || 0,
+        appsAdded: rangeAppsRes.count || 0,
+        liveReviews: rangeLiveRes.count || 0,
+        underReview: rangePendingRes.count || 0,
+        referralCount,
+        referralAmount,
+        walletCreditsAmount,
+        walletCreditsCount,
+      });
+
+      setTrend7d(dayKeys.map((k) => trendMap[k]));
+      setRecentUsers(latestUsersRes.data || []);
+      setRecentApps(latestAppsRes.data || []);
       setLastRefreshed(new Date());
-    } catch (e) {
-      console.error('Error fetching dashboard data:', e);
+    } catch (err) {
+      console.error('CRM Dashboard fetch error:', err);
     } finally {
       setLoading(false);
     }
-  };
+  }, [range]);
 
   useEffect(() => {
-    fetchDashboardData();
-  }, []);
+    fetchDashboard(range);
+  }, [range]);
 
-  // Growth Progress towards Admin's custom target
-  const userProgressPercent = useMemo(() => {
-    if (!prefs.targetGoalUsers || prefs.targetGoalUsers <= 0) return 0;
-    const pct = Math.min(100, Math.round((stats.users / prefs.targetGoalUsers) * 100));
-    return isNaN(pct) ? 0 : pct;
-  }, [stats.users, prefs.targetGoalUsers]);
+  const totalReviews = reviewBreakdown.live + reviewBreakdown.underReview + reviewBreakdown.notLive;
+  const maxTrendLive = useMemo(() => Math.max(1, ...trend7d.map((d) => d.live)), [trend7d]);
+  const maxTrendPayout = useMemo(() => Math.max(1, ...trend7d.map((d) => d.payout)), [trend7d]);
 
-  const statCardsData = [
-    { title: 'Total Earner Users', value: stats.users.toLocaleString(), icon: <GroupIcon fontSize="small" />, color: '#06b6d4', path: '/users', subtitle: 'Registered platform earners' },
-    { title: 'Apps Published', value: stats.apps.toLocaleString(), icon: <AppsIcon fontSize="small" />, color: '#10b981', path: '/app-list', subtitle: 'Live download tasks' },
-    { title: 'Registered Bulkers', value: stats.bulkers.toLocaleString(), icon: <PersonAddIcon fontSize="small" />, color: '#f59e0b', path: '/payments/bulkers', subtitle: 'Corporate partner desks' },
-    { title: 'Enterprise Clients', value: stats.clients.toLocaleString(), icon: <BusinessIcon fontSize="small" />, color: '#8b5cf6', path: '/payments/clients', subtitle: 'Advertiser accounts' },
-    { title: 'Pending Reviews', value: stats.pendingReviews.toLocaleString(), icon: <RateReviewIcon fontSize="small" />, color: '#ec4899', path: '/manage-comment', subtitle: 'Proof screenshots to audit' },
-    { title: 'Pending Withdrawals', value: stats.pendingWithdrawals.toLocaleString(), icon: <AccountBalanceWalletIcon fontSize="small" />, color: '#3b82f6', path: '/payments/individuals', subtitle: 'Awaiting disbursement' },
+  const todayLabel = new Date().toLocaleDateString('en-IN', {
+    timeZone: IST_TZ,
+    weekday: 'short',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+
+  const activeRangeLabel = RANGE_OPTIONS.find((r) => r.key === range)?.label || 'Today';
+
+  const financeCards = [
+    {
+      title: 'Company Balance',
+      value: formatINR(finance.companyBalance),
+      subtitle: 'Coming − Going (Net)',
+      icon: <AccountBalanceWalletIcon fontSize="small" />,
+      color: finance.companyBalance >= 0 ? '#10b981' : '#ef4444',
+      path: '/payments',
+    },
+    {
+      title: 'Total Coming',
+      value: formatINR(finance.totalComing),
+      subtitle: 'Total Credits received',
+      icon: <TrendingUpIcon fontSize="small" />,
+      color: '#3b82f6',
+      path: '/payments',
+    },
+    {
+      title: 'Total Going',
+      value: formatINR(finance.totalGoing),
+      subtitle: 'Total Debits paid out',
+      icon: <TrendingDownIcon fontSize="small" />,
+      color: '#f97316',
+      path: '/payments',
+    },
+    {
+      title: 'Pending Withdrawals',
+      value: formatINR(finance.pendingWithdrawalsAmount),
+      subtitle: `${finance.pendingWithdrawalsCount} requests waiting`,
+      icon: <RequestQuoteIcon fontSize="small" />,
+      color: '#f59e0b',
+      path: '/payments/individuals/withdrawals',
+    },
+  ];
+
+  const reportCards = [
+    { title: 'New Users', value: rangeStats.newUsers.toLocaleString(), icon: <GroupIcon fontSize="small" />, color: '#06b6d4', path: '/users' },
+    { title: 'Apps Added', value: rangeStats.appsAdded.toLocaleString(), icon: <AppsIcon fontSize="small" />, color: '#6366f1', path: '/app-list' },
+    { title: 'Live Reviews', value: rangeStats.liveReviews.toLocaleString(), icon: <CheckCircleOutlineIcon fontSize="small" />, color: '#10b981', path: '/live-list' },
+    { title: 'Under Review', value: rangeStats.underReview.toLocaleString(), icon: <RateReviewIcon fontSize="small" />, color: '#f59e0b', path: '/add-live' },
+    { title: 'Referral Bonus', value: formatINR(rangeStats.referralAmount), sub: `${rangeStats.referralCount} txns`, icon: <CardGiftcardIcon fontSize="small" />, color: '#ec4899', path: '/payments' },
+    { title: 'Wallet Credits', value: formatINR(rangeStats.walletCreditsAmount), sub: `${rangeStats.walletCreditsCount} txns`, icon: <AccountBalanceWalletIcon fontSize="small" />, color: '#8b5cf6', path: '/payments' },
   ];
 
   const quickActions = [
-    { title: 'Deploy App', desc: 'Add task & budget', icon: <LibraryAddIcon fontSize="small" />, color: '#3b82f6', path: '/add-app' },
-    { title: 'Push Broadcast', desc: 'Instant device alert', icon: <CampaignIcon fontSize="small" />, color: '#ec4899', path: '/push-notifications' },
-    { title: 'Review Tasks', desc: 'Approve screenshots', icon: <RateReviewIcon fontSize="small" />, color: '#8b5cf6', path: '/manage-comment' },
-    { title: 'Community Lounge', desc: 'Chat & moderation', icon: <ForumIcon fontSize="small" />, color: '#06b6d4', path: '/community-chat' },
-    { title: 'Financial Ledger', desc: 'Wallet settlements', icon: <AccountBalanceWalletIcon fontSize="small" />, color: '#10b981', path: '/payments' },
-    { title: 'System Diagnostics', desc: 'Port 7700 probe', icon: <MonitorHeartIcon fontSize="small" />, color: '#f59e0b', path: 'http://localhost:7700', external: true },
+    { title: 'Add Live List', desc: 'Verify & credit', icon: <FactCheckIcon fontSize="small" />, color: '#10b981', path: '/add-live' },
+    { title: 'Deploy App', desc: 'Create new task', icon: <LibraryAddIcon fontSize="small" />, color: '#3b82f6', path: '/add-app' },
+    { title: 'Withdrawals', desc: `${finance.pendingWithdrawalsCount} pending`, icon: <RequestQuoteIcon fontSize="small" />, color: '#f59e0b', path: '/payments/individuals/withdrawals' },
+    { title: 'Provider Invoices', desc: `${entities.providers} providers`, icon: <ReceiptLongIcon fontSize="small" />, color: '#6366f1', path: '/payments/providers/invoices' },
+    { title: 'Bulker Invoices', desc: `${entities.bulkers} bulkers`, icon: <HandshakeIcon fontSize="small" />, color: '#06b6d4', path: '/payments/bulkers/invoices' },
+    { title: 'Push Broadcast', desc: 'Send alert', icon: <CampaignIcon fontSize="small" />, color: '#ec4899', path: '/push-notifications' },
   ];
 
   return (
-    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 3, pb: 4 }}>
-      {/* Top Mission Control Header */}
+    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2.5, pb: 4 }}>
+      {/* HEADER + RANGE SWITCHER */}
       <Box
         sx={{
           display: 'flex',
-          flexDirection: { xs: 'column', sm: 'row' },
+          flexDirection: { xs: 'column', md: 'row' },
           justifyContent: 'space-between',
-          alignItems: { xs: 'flex-start', sm: 'center' },
-          gap: 2,
+          alignItems: { xs: 'flex-start', md: 'center' },
+          gap: 1.5,
         }}
       >
         <Box>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.2 }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
             <Typography
               variant="h5"
               sx={{
-                fontFamily: '"Google Sans", sans-serif',
-                fontWeight: 800,
+                fontWeight: 900,
                 fontSize: { xs: '1.25rem', sm: '1.45rem' },
                 letterSpacing: '-0.02em',
-                background: isDark
-                  ? 'linear-gradient(135deg, #f8fafc 0%, #cbd5e1 100%)'
-                  : 'linear-gradient(135deg, #0f172a 0%, #334155 100%)',
-                WebkitBackgroundClip: 'text',
-                WebkitTextFillColor: 'transparent',
               }}
             >
-              Executive Mission Control
+              CRM Analytics & Operations
             </Typography>
             <Chip
-              label="REAL-TIME"
+              label="LIVE"
               size="small"
               sx={{
                 height: 20,
                 fontSize: '0.62rem',
                 fontWeight: 800,
-                bgcolor: 'rgba(16, 185, 129, 0.12)',
+                bgcolor: 'rgba(16,185,129,0.14)',
                 color: '#10b981',
-                border: '1px solid rgba(16, 185, 129, 0.28)',
+                border: '1px solid rgba(16,185,129,0.3)',
               }}
             />
           </Box>
-          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.4 }}>
-            System pulse across users, app tasks, payouts, and operations
+          <Typography variant="caption" color="text.secondary" sx={{ display: 'flex', alignItems: 'center', gap: 0.6, mt: 0.3 }}>
+            <TodayIcon sx={{ fontSize: 13 }} />
+            {todayLabel} • Updated {lastRefreshed.toLocaleTimeString('en-IN', { timeZone: IST_TZ, hour: '2-digit', minute: '2-digit' })}
           </Typography>
         </Box>
 
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.2 }}>
-          <Tooltip title="Refresh Dashboard Data">
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+          <Paper
+            elevation={0}
+            sx={{
+              p: 0.4,
+              borderRadius: '12px',
+              display: 'flex',
+              gap: 0.4,
+              bgcolor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.05)',
+              border: isDark ? '1px solid rgba(255,255,255,0.08)' : '1px solid rgba(15,23,42,0.08)',
+            }}
+          >
+            {RANGE_OPTIONS.map((opt) => {
+              const active = range === opt.key;
+              return (
+                <Button
+                  key={opt.key}
+                  size="small"
+                  onClick={() => setRange(opt.key)}
+                  sx={{
+                    minWidth: 0,
+                    px: 1.4,
+                    py: 0.5,
+                    borderRadius: '9px',
+                    fontSize: '0.75rem',
+                    fontWeight: 800,
+                    textTransform: 'none',
+                    bgcolor: active ? '#6366f1' : 'transparent',
+                    color: active ? '#fff' : 'text.secondary',
+                    '&:hover': {
+                      bgcolor: active ? '#4f46e5' : isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.04)',
+                    },
+                  }}
+                >
+                  {opt.label}
+                </Button>
+              );
+            })}
+          </Paper>
+
+          <Tooltip title="Refresh all analytics">
             <IconButton
-              onClick={fetchDashboardData}
+              onClick={() => fetchDashboard(range)}
               disabled={loading}
               sx={{
                 borderRadius: '12px',
-                bgcolor: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(15, 23, 42, 0.04)',
-                border: isDark ? '1px solid rgba(255, 255, 255, 0.08)' : '1px solid rgba(15, 23, 42, 0.08)',
-                '&:hover': { bgcolor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(15, 23, 42, 0.08)' },
+                bgcolor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.04)',
+                border: isDark ? '1px solid rgba(255,255,255,0.08)' : '1px solid rgba(15,23,42,0.08)',
               }}
             >
-              <RefreshIcon sx={{ fontSize: 20, animation: loading ? 'spin 1s linear infinite' : 'none', '@keyframes spin': { '100%': { transform: 'rotate(360deg)' } } }} />
+              <RefreshIcon
+                sx={{
+                  fontSize: 19,
+                  animation: loading ? 'spin 1s linear infinite' : 'none',
+                  '@keyframes spin': { '100%': { transform: 'rotate(360deg)' } },
+                }}
+              />
             </IconButton>
           </Tooltip>
-
-          <Button
-            variant="outlined"
-            startIcon={<TuneIcon sx={{ fontSize: 18 }} />}
-            onClick={() => {
-              setTempPrefs(prefs);
-              setCustomizerOpen(true);
-            }}
-            sx={{
-              borderRadius: '13px',
-              py: 0.8,
-              px: 1.8,
-              fontSize: '0.82rem',
-              fontWeight: 700,
-              bgcolor: isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(15, 23, 42, 0.03)',
-              border: isDark ? '1px solid rgba(255, 255, 255, 0.1)' : '1px solid rgba(15, 23, 42, 0.1)',
-              color: 'text.primary',
-              '&:hover': {
-                bgcolor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.06)',
-                borderColor: 'primary.main',
-              },
-            }}
-          >
-            Customize View
-          </Button>
         </Box>
       </Box>
 
-      {/* Row 1: High-Density 6-Column Metric Grid with Perfect Alignment */}
-      {prefs.showStatsRow && (
-        <Grid container spacing={2.2} alignItems="stretch">
-          {statCardsData.map((item) => (
-            <Grid item xs={12} sm={6} md={4} lg={2} key={item.title} sx={{ display: 'flex' }}>
-              <Card
-                elevation={0}
+      {/* ROW 1: FINANCIAL PULSE (ALL-TIME) */}
+      <Grid container spacing={2}>
+        {financeCards.map((c) => (
+          <Grid item xs={12} sm={6} lg={3} key={c.title}>
+            <Card
+              elevation={0}
+              onClick={() => navigate(c.path)}
+              sx={{
+                ...glassCard,
+                p: 2.2,
+                cursor: 'pointer',
+                transition: 'transform 0.18s ease, border-color 0.18s ease',
+                '&:hover': {
+                  transform: 'translateY(-2px)',
+                  borderColor: c.color,
+                },
+              }}
+            >
+              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.2 }}>
+                <Typography variant="caption" sx={{ fontWeight: 800, color: 'text.secondary', textTransform: 'uppercase', letterSpacing: '0.05em', fontSize: '0.68rem' }}>
+                  {c.title}
+                </Typography>
+                <Box
+                  sx={{
+                    width: 34,
+                    height: 34,
+                    borderRadius: '10px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    bgcolor: `${c.color}18`,
+                    color: c.color,
+                    border: `1px solid ${c.color}30`,
+                  }}
+                >
+                  {c.icon}
+                </Box>
+              </Box>
+              {loading ? (
+                <Skeleton variant="text" width="65%" height={38} />
+              ) : (
+                <Typography variant="h5" sx={{ fontWeight: 900, letterSpacing: '-0.02em', color: c.title === 'Company Balance' ? c.color : 'text.primary' }}>
+                  {c.value}
+                </Typography>
+              )}
+              <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+                {c.subtitle}
+              </Typography>
+            </Card>
+          </Grid>
+        ))}
+      </Grid>
+
+      {/* ROW 2: SELECTED PERIOD REPORT (TODAY / 7D / 30D / ALL) */}
+      <Card elevation={0} sx={{ ...glassCard, p: 2.2 }}>
+        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.8, flexWrap: 'wrap', gap: 1 }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+            <BarChartIcon sx={{ fontSize: 20, color: '#6366f1' }} />
+            <Typography variant="subtitle1" sx={{ fontWeight: 800 }}>
+              {activeRangeLabel} Performance Report
+            </Typography>
+          </Box>
+          {range === 'all' && (
+            <Typography variant="caption" color="text.secondary">
+              Wallet credit/referral totals reflect recent 30-day ledger slice for speed
+            </Typography>
+          )}
+        </Box>
+
+        <Grid container spacing={1.5}>
+          {reportCards.map((item) => (
+            <Grid item xs={6} sm={4} md={2} key={item.title}>
+              <Box
                 onClick={() => navigate(item.path)}
                 sx={{
-                  width: '100%',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  justifyContent: 'space-between',
-                  p: 2.2,
+                  p: 1.6,
+                  borderRadius: '14px',
                   cursor: 'pointer',
-                  borderRadius: '20px',
-                  bgcolor: isDark ? 'rgba(12, 17, 29, 0.65)' : 'rgba(255, 255, 255, 0.8)',
-                  backdropFilter: 'blur(20px) saturate(160%)',
-                  WebkitBackdropFilter: 'blur(20px) saturate(160%)',
-                  border: isDark ? '1px solid rgba(255, 255, 255, 0.08)' : '1px solid rgba(15, 23, 42, 0.08)',
-                  transition: 'all 0.28s cubic-bezier(0.34, 1.56, 0.64, 1)',
-                  '&:hover': {
-                    transform: 'translateY(-3px)',
-                    borderColor: item.color,
-                    boxShadow: `0 12px 30px -10px ${item.color}35`,
-                    '& .card-icon-pod': {
-                      transform: 'scale(1.1) rotate(5deg)',
-                      bgcolor: item.color,
-                      color: '#ffffff',
-                    },
-                  },
+                  bgcolor: isDark ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.025)',
+                  border: isDark ? '1px solid rgba(255,255,255,0.06)' : '1px solid rgba(15,23,42,0.06)',
+                  transition: 'border-color 0.15s ease',
+                  '&:hover': { borderColor: item.color },
                 }}
               >
-                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 1.5 }}>
-                  <Typography
-                    variant="caption"
-                    sx={{
-                      fontWeight: 750,
-                      fontSize: '0.68rem',
-                      color: 'text.secondary',
-                      textTransform: 'uppercase',
-                      letterSpacing: '0.04em',
-                      lineHeight: 1.3,
-                    }}
-                  >
+                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 0.8 }}>
+                  <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary', fontSize: '0.67rem' }}>
                     {item.title}
                   </Typography>
-                  <Box
-                    className="card-icon-pod"
-                    sx={{
-                      width: 34,
-                      height: 34,
-                      borderRadius: '10px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      bgcolor: `${item.color}15`,
-                      color: item.color,
-                      border: `1px solid ${item.color}30`,
-                      transition: 'all 0.25s ease',
-                      flexShrink: 0,
-                    }}
-                  >
-                    {item.icon}
-                  </Box>
+                  <Box sx={{ color: item.color, display: 'flex' }}>{item.icon}</Box>
                 </Box>
-
-                <Box>
-                  {loading ? (
-                    <Skeleton variant="text" width="60%" height={36} />
-                  ) : (
-                    <Typography
-                      variant="h4"
-                      sx={{
-                        fontFamily: '"Google Sans", sans-serif',
-                        fontWeight: 800,
-                        fontSize: '1.65rem',
-                        lineHeight: 1.1,
-                        color: 'text.primary',
-                        mb: 0.4,
-                      }}
-                    >
-                      {item.value}
-                    </Typography>
-                  )}
-                  <Typography variant="caption" sx={{ color: 'text.disabled', fontSize: '0.68rem', display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {item.subtitle}
+                {loading ? (
+                  <Skeleton variant="text" width="55%" height={28} />
+                ) : (
+                  <Typography variant="h6" sx={{ fontWeight: 900, fontSize: '1.15rem', lineHeight: 1.2 }}>
+                    {item.value}
                   </Typography>
-                </Box>
-              </Card>
+                )}
+                {item.sub && (
+                  <Typography variant="caption" color="text.disabled" sx={{ fontSize: '0.65rem' }}>
+                    {item.sub}
+                  </Typography>
+                )}
+              </Box>
             </Grid>
           ))}
         </Grid>
-      )}
+      </Card>
 
-      {/* Row 2: Custom Operations Briefing + Growth KPI Goal & Quick Action Launchpad */}
-      {(prefs.showBriefing || prefs.showQuickActions) && (
-        <Grid container spacing={2.5} alignItems="stretch">
-          {/* Left Column: Admin Briefing & Custom Goal Tracker */}
-          {prefs.showBriefing && (
-            <Grid item xs={12} lg={prefs.showQuickActions ? 7 : 12} sx={{ display: 'flex' }}>
-              <Card
-                elevation={0}
-                sx={{
-                  width: '100%',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  justifyContent: 'space-between',
-                  borderRadius: '22px',
-                  p: 2.8,
-                  bgcolor: isDark ? 'rgba(12, 17, 29, 0.65)' : 'rgba(255, 255, 255, 0.8)',
-                  backdropFilter: 'blur(20px) saturate(160%)',
-                  WebkitBackdropFilter: 'blur(20px) saturate(160%)',
-                  border: isDark ? '1px solid rgba(255, 255, 255, 0.08)' : '1px solid rgba(15, 23, 42, 0.08)',
-                }}
-              >
-                {/* Admin Custom Briefing Note Box */}
-                <Box sx={{ mb: 2.5 }}>
-                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.2 }}>
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                      <Box
-                        sx={{
-                          width: 28,
-                          height: 28,
-                          borderRadius: '8px',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          bgcolor: 'rgba(59, 130, 246, 0.15)',
-                          color: '#3b82f6',
-                        }}
-                      >
-                        <EditNoteIcon fontSize="small" />
-                      </Box>
-                      <Typography variant="subtitle2" sx={{ fontWeight: 800, fontSize: '0.88rem' }}>
-                        Admin Operational Notice & Notes
-                      </Typography>
-                    </Box>
-
-                    {editingNotes ? (
-                      <Button
-                        size="small"
-                        variant="contained"
-                        startIcon={<SaveIcon sx={{ fontSize: 16 }} />}
-                        onClick={() => {
-                          savePrefs({ ...prefs, adminNotes: noteDraft });
-                          setEditingNotes(false);
-                        }}
-                        sx={{ borderRadius: '10px', py: 0.4, px: 1.4, fontSize: '0.72rem', fontWeight: 800 }}
-                      >
-                        Save
-                      </Button>
-                    ) : (
-                      <Button
-                        size="small"
-                        variant="text"
-                        onClick={() => {
-                          setNoteDraft(prefs.adminNotes);
-                          setEditingNotes(true);
-                        }}
-                        sx={{ fontSize: '0.75rem', fontWeight: 700 }}
-                      >
-                        Edit Note
-                      </Button>
-                    )}
-                  </Box>
-
-                  {editingNotes ? (
-                    <TextField
-                      fullWidth
-                      multiline
-                      rows={3}
-                      value={noteDraft}
-                      onChange={(e) => setNoteDraft(e.target.value)}
-                      placeholder="Type your administrative focus notes, reminders, or pinned instructions..."
-                      sx={{
-                        '& .MuiOutlinedInput-root': {
-                          borderRadius: '14px',
-                          fontSize: '0.85rem',
-                          bgcolor: isDark ? 'rgba(0, 0, 0, 0.25)' : 'rgba(255, 255, 255, 0.6)',
-                        },
-                      }}
-                    />
-                  ) : (
-                    <Box
-                      sx={{
-                        p: 1.8,
-                        borderRadius: '14px',
-                        bgcolor: isDark ? 'rgba(255, 255, 255, 0.03)' : 'rgba(15, 23, 42, 0.03)',
-                        border: isDark ? '1px solid rgba(255, 255, 255, 0.06)' : '1px solid rgba(15, 23, 42, 0.06)',
-                      }}
-                    >
-                      <Typography variant="body2" sx={{ color: 'text.secondary', fontSize: '0.84rem', lineHeight: 1.5 }}>
-                        {prefs.adminNotes || 'No administrative notes set yet. Click "Edit Note" to add your custom instructions.'}
-                      </Typography>
-                    </Box>
-                  )}
+      {/* ROW 3: 7-DAY TREND CHART + PIPELINE & ACTION QUEUE */}
+      <Grid container spacing={2.2} alignItems="stretch">
+        {/* Left: 7-Day Trend Bar Chart */}
+        <Grid item xs={12} lg={7} sx={{ display: 'flex' }}>
+          <Card elevation={0} sx={{ ...glassCard, p: 2.5, width: '100%', display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
+              <Box>
+                <Typography variant="subtitle1" sx={{ fontWeight: 800 }}>
+                  7-Day Live Reviews & Payout Trend
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  Daily verified live deliverables vs total wallet credits (IST)
+                </Typography>
+              </Box>
+              <Box sx={{ display: 'flex', gap: 1.5 }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.6 }}>
+                  <Box sx={{ width: 9, height: 9, borderRadius: '3px', bgcolor: '#10b981' }} />
+                  <Typography variant="caption" sx={{ fontWeight: 700, fontSize: '0.7rem' }}>Live</Typography>
                 </Box>
-
-                <Divider sx={{ my: 1, opacity: 0.6 }} />
-
-                {/* Growth Target KPI Tracker */}
-                <Box sx={{ mt: 1.5 }}>
-                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1 }}>
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                      <Box
-                        sx={{
-                          width: 28,
-                          height: 28,
-                          borderRadius: '8px',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          bgcolor: 'rgba(16, 185, 129, 0.15)',
-                          color: '#10b981',
-                        }}
-                      >
-                        <TrendingUpIcon fontSize="small" />
-                      </Box>
-                      <Typography variant="subtitle2" sx={{ fontWeight: 800, fontSize: '0.88rem' }}>
-                        Platform Earner Target Progress
-                      </Typography>
-                    </Box>
-                    <Chip
-                      label={`${userProgressPercent}% of ${prefs.targetGoalUsers.toLocaleString()} Goal`}
-                      size="small"
-                      sx={{
-                        height: 22,
-                        fontSize: '0.72rem',
-                        fontWeight: 800,
-                        bgcolor: 'rgba(16, 185, 129, 0.12)',
-                        color: '#10b981',
-                        border: '1px solid rgba(16, 185, 129, 0.25)',
-                      }}
-                    />
-                  </Box>
-
-                  <LinearProgress
-                    variant="determinate"
-                    value={userProgressPercent}
-                    sx={{
-                      height: 10,
-                      borderRadius: '5px',
-                      bgcolor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.08)',
-                      '& .MuiLinearProgress-bar': {
-                        borderRadius: '5px',
-                        background: 'linear-gradient(90deg, #10b981, #06b6d4)',
-                      },
-                    }}
-                  />
-
-                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mt: 0.8 }}>
-                    <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
-                      Current: {stats.users.toLocaleString()} Earners
-                    </Typography>
-                    <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
-                      Target: {prefs.targetGoalUsers.toLocaleString()} Earners
-                    </Typography>
-                  </Box>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.6 }}>
+                  <Box sx={{ width: 9, height: 9, borderRadius: '3px', bgcolor: '#6366f1' }} />
+                  <Typography variant="caption" sx={{ fontWeight: 700, fontSize: '0.7rem' }}>Credits</Typography>
                 </Box>
-              </Card>
-            </Grid>
-          )}
+              </Box>
+            </Box>
 
-          {/* Right Column: Executive Quick Actions Launchpad */}
-          {prefs.showQuickActions && (
-            <Grid item xs={12} lg={prefs.showBriefing ? 5 : 12} sx={{ display: 'flex' }}>
-              <Card
-                elevation={0}
-                sx={{
-                  width: '100%',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  borderRadius: '22px',
-                  p: 2.8,
-                  bgcolor: isDark ? 'rgba(12, 17, 29, 0.65)' : 'rgba(255, 255, 255, 0.8)',
-                  backdropFilter: 'blur(20px) saturate(160%)',
-                  WebkitBackdropFilter: 'blur(20px) saturate(160%)',
-                  border: isDark ? '1px solid rgba(255, 255, 255, 0.08)' : '1px solid rgba(15, 23, 42, 0.08)',
-                }}
-              >
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2 }}>
-                  <Box
-                    sx={{
-                      width: 28,
-                      height: 28,
-                      borderRadius: '8px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      bgcolor: 'rgba(245, 158, 11, 0.15)',
-                      color: '#f59e0b',
-                    }}
+            <Box
+              sx={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(7, 1fr)',
+                gap: 1.2,
+                alignItems: 'end',
+                height: 200,
+                pt: 2,
+                borderBottom: isDark ? '1px solid rgba(255,255,255,0.08)' : '1px solid rgba(15,23,42,0.08)',
+              }}
+            >
+              {(loading ? Array.from({ length: 7 }) : trend7d).map((day, idx) => {
+                if (loading) {
+                  return <Skeleton key={idx} variant="rounded" height={120} sx={{ borderRadius: '8px' }} />;
+                }
+                const liveH = Math.max(4, Math.round((day.live / maxTrendLive) * 145));
+                const payH = Math.max(4, Math.round((day.payout / maxTrendPayout) * 145));
+                return (
+                  <Tooltip
+                    key={day.key}
+                    arrow
+                    title={`${day.label}: ${day.live} Live reviews • ${formatINR(day.payout)} credited`}
                   >
-                    <RocketLaunchIcon fontSize="small" />
-                  </Box>
-                  <Typography variant="subtitle2" sx={{ fontWeight: 800, fontSize: '0.88rem' }}>
-                    Executive Quick Launchpad
-                  </Typography>
-                </Box>
-
-                <Grid container spacing={1.5} sx={{ flex: 1 }}>
-                  {quickActions.map((action) => (
-                    <Grid item xs={6} key={action.title}>
-                      <Box
-                        onClick={() => {
-                          if (action.external) {
-                            window.open(action.path, '_blank');
-                            return;
-                          }
-                          navigate(action.path);
-                        }}
-                        sx={{
-                          height: '100%',
-                          p: 1.6,
-                          borderRadius: '16px',
-                          cursor: 'pointer',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 1.4,
-                          bgcolor: isDark ? 'rgba(255, 255, 255, 0.03)' : 'rgba(15, 23, 42, 0.03)',
-                          border: isDark ? '1px solid rgba(255, 255, 255, 0.06)' : '1px solid rgba(15, 23, 42, 0.06)',
-                          transition: 'all 0.22s ease',
-                          '&:hover': {
-                            transform: 'translateY(-2px)',
-                            bgcolor: `${action.color}12`,
-                            borderColor: `${action.color}40`,
-                            boxShadow: `0 6px 18px -4px ${action.color}25`,
-                          },
-                        }}
-                      >
+                    <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0.6, cursor: 'pointer' }}>
+                      <Typography variant="caption" sx={{ fontSize: '0.62rem', fontWeight: 800, color: '#10b981' }}>
+                        {day.live}
+                      </Typography>
+                      <Box sx={{ display: 'flex', alignItems: 'flex-end', gap: 0.4, height: 150 }}>
                         <Box
                           sx={{
-                            width: 32,
-                            height: 32,
-                            borderRadius: '10px',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            bgcolor: `${action.color}18`,
-                            color: action.color,
-                            flexShrink: 0,
+                            width: { xs: 8, sm: 13 },
+                            height: liveH,
+                            borderRadius: '6px 6px 2px 2px',
+                            background: 'linear-gradient(180deg, #10b981 0%, #059669 100%)',
+                            transition: 'height 0.4s ease',
                           }}
-                        >
-                          {action.icon}
-                        </Box>
-                        <Box sx={{ minWidth: 0 }}>
-                          <Typography variant="body2" sx={{ fontWeight: 750, fontSize: '0.78rem', lineHeight: 1.2, color: 'text.primary', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {action.title}
-                          </Typography>
-                          <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: '0.66rem', display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {action.desc}
-                          </Typography>
-                        </Box>
+                        />
+                        <Box
+                          sx={{
+                            width: { xs: 8, sm: 13 },
+                            height: payH,
+                            borderRadius: '6px 6px 2px 2px',
+                            background: 'linear-gradient(180deg, #6366f1 0%, #4f46e5 100%)',
+                            transition: 'height 0.4s ease',
+                          }}
+                        />
                       </Box>
-                    </Grid>
-                  ))}
-                </Grid>
-              </Card>
-            </Grid>
-          )}
+                    </Box>
+                  </Tooltip>
+                );
+              })}
+            </Box>
+
+            <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 1 }}>
+              {trend7d.map((day) => (
+                <Box key={day.key} sx={{ textAlign: 'center' }}>
+                  <Typography variant="caption" sx={{ fontWeight: 700, fontSize: '0.66rem', color: 'text.secondary', display: 'block' }}>
+                    {day.label}
+                  </Typography>
+                  <Typography variant="caption" sx={{ fontSize: '0.6rem', color: '#6366f1', fontWeight: 700 }}>
+                    {formatShortINR(day.payout)}
+                  </Typography>
+                </Box>
+              ))}
+            </Box>
+          </Card>
         </Grid>
-      )}
 
-      {/* Row 3: Live Real-Time Feeds (Perfect 50/50 Matching Heights) */}
-      <Grid container spacing={2.5} alignItems="stretch">
-        {/* Left Feed: Recent Earners */}
-        {prefs.showRecentUsers && (
-          <Grid item xs={12} md={prefs.showRecentApps ? 6 : 12} sx={{ display: 'flex' }}>
-            <Card
-              elevation={0}
-              sx={{
-                width: '100%',
-                display: 'flex',
-                flexDirection: 'column',
-                borderRadius: '22px',
-                bgcolor: isDark ? 'rgba(12, 17, 29, 0.65)' : 'rgba(255, 255, 255, 0.8)',
-                backdropFilter: 'blur(20px) saturate(160%)',
-                WebkitBackdropFilter: 'blur(20px) saturate(160%)',
-                border: isDark ? '1px solid rgba(255, 255, 255, 0.08)' : '1px solid rgba(15, 23, 42, 0.08)',
-              }}
-            >
-              <Box sx={{ p: 2.2, display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: `1px solid ${theme.palette.divider}` }}>
-                <Box>
-                  <Typography variant="subtitle2" sx={{ fontWeight: 800, fontSize: '0.92rem' }}>
-                    Recently Registered Earners
-                  </Typography>
-                  <Typography variant="caption" color="text.secondary">
-                    Latest onboarding activity
-                  </Typography>
-                </Box>
-                <Button
-                  size="small"
-                  endIcon={<ArrowForwardIcon sx={{ fontSize: 14 }} />}
-                  onClick={() => navigate('/users')}
-                  sx={{ textTransform: 'none', fontSize: '0.75rem', fontWeight: 700 }}
-                >
-                  View All
-                </Button>
-              </Box>
+        {/* Right: Review Pipeline & Entity Snapshot */}
+        <Grid item xs={12} lg={5} sx={{ display: 'flex' }}>
+          <Card elevation={0} sx={{ ...glassCard, p: 2.5, width: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 2 }}>
+            <Box>
+              <Typography variant="subtitle1" sx={{ fontWeight: 800, mb: 0.4 }}>
+                Review Pipeline Breakdown
+              </Typography>
+              <Typography variant="caption" color="text.secondary">
+                All-time total: {totalReviews.toLocaleString()} submissions
+              </Typography>
 
-              <Box sx={{ flex: 1, p: 0 }}>
-                {loading ? (
-                  <Box sx={{ p: 2.2, display: 'flex', flexDirection: 'column', gap: 1.5 }}>
-                    {Array.from({ length: 5 }).map((_, i) => (
-                      <Box key={i} sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-                        <Skeleton variant="circular" width={34} height={34} />
-                        <Box sx={{ flex: 1 }}>
-                          <Skeleton variant="text" width="60%" height={18} />
-                          <Skeleton variant="text" width="80%" height={14} />
-                        </Box>
+              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.4, mt: 2 }}>
+                {[
+                  { label: 'Live / Approved', count: reviewBreakdown.live, color: '#10b981' },
+                  { label: 'Under Review (Pending)', count: reviewBreakdown.underReview, color: '#f59e0b' },
+                  { label: 'Not Live / Rejected', count: reviewBreakdown.notLive, color: '#ef4444' },
+                ].map((row) => {
+                  const pct = totalReviews > 0 ? Math.round((row.count / totalReviews) * 100) : 0;
+                  return (
+                    <Box key={row.label}>
+                      <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 0.5 }}>
+                        <Typography variant="caption" sx={{ fontWeight: 700 }}>
+                          {row.label}
+                        </Typography>
+                        <Typography variant="caption" sx={{ fontWeight: 800, color: row.color }}>
+                          {row.count.toLocaleString()} ({pct}%)
+                        </Typography>
                       </Box>
-                    ))}
-                  </Box>
-                ) : recentUsers.length === 0 ? (
-                  <Box sx={{ p: 4, textAlign: 'center' }}>
-                    <Typography variant="caption" color="text.secondary">No recent users found.</Typography>
-                  </Box>
-                ) : (
-                  <List disablePadding>
-                    {recentUsers.map((user, idx) => (
-                      <React.Fragment key={user.earner_id || idx}>
-                        <ListItem
-                          onClick={() => navigate(`/users?search=${user.earner_id}`)}
-                          sx={{
-                            py: 1.1,
-                            px: 2.2,
-                            cursor: 'pointer',
-                            transition: 'all 0.2s ease',
-                            '&:hover': { bgcolor: isDark ? 'rgba(255, 255, 255, 0.03)' : 'rgba(15, 23, 42, 0.03)' },
-                          }}
-                        >
-                          <ListItemAvatar sx={{ minWidth: 42 }}>
-                            <Avatar sx={{ width: 32, height: 32, bgcolor: 'primary.main', fontSize: '0.78rem', fontWeight: 800 }}>
-                              {(user.first_name?.[0] || user.earner_id?.[0] || 'U').toUpperCase()}
-                            </Avatar>
-                          </ListItemAvatar>
-                          <ListItemText
-                            primary={
-                              <Typography variant="body2" sx={{ fontWeight: 750, fontSize: '0.82rem', color: 'text.primary' }}>
-                                {user.first_name || ''} {user.last_name || ''}
-                              </Typography>
-                            }
-                            secondary={
-                              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mt: 0.2 }}>
-                                <EmailOutlinedIcon sx={{ fontSize: 13, color: 'text.secondary' }} />
-                                <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: '0.72rem', maxWidth: '220px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                  {user.earner_id} • {user.email || 'No email'}
-                                </Typography>
-                              </Box>
-                            }
-                          />
-                          <Box sx={{ textAlign: 'right', minWidth: 70 }}>
-                            <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: '0.7rem', display: 'block' }}>
-                              {timeAgo(user.created_at)}
-                            </Typography>
-                            <Chip
-                              label={user.status || 'Active'}
-                              size="small"
-                              color={user.status === 'Active' || !user.status ? 'success' : 'default'}
-                              sx={{ height: 18, fontSize: '0.62rem', fontWeight: 800, borderRadius: '4px', mt: 0.2 }}
-                            />
-                          </Box>
-                        </ListItem>
-                        {idx < recentUsers.length - 1 && <Divider component="li" sx={{ opacity: 0.5 }} />}
-                      </React.Fragment>
-                    ))}
-                  </List>
-                )}
+                      <LinearProgress
+                        variant="determinate"
+                        value={pct}
+                        sx={{
+                          height: 8,
+                          borderRadius: 4,
+                          bgcolor: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.06)',
+                          '& .MuiLinearProgress-bar': { bgcolor: row.color, borderRadius: 4 },
+                        }}
+                      />
+                    </Box>
+                  );
+                })}
               </Box>
-            </Card>
-          </Grid>
-        )}
+            </Box>
 
-        {/* Right Feed: Recently Published Apps */}
-        {prefs.showRecentApps && (
-          <Grid item xs={12} md={prefs.showRecentUsers ? 6 : 12} sx={{ display: 'flex' }}>
-            <Card
-              elevation={0}
-              sx={{
-                width: '100%',
-                display: 'flex',
-                flexDirection: 'column',
-                borderRadius: '22px',
-                bgcolor: isDark ? 'rgba(12, 17, 29, 0.65)' : 'rgba(255, 255, 255, 0.8)',
-                backdropFilter: 'blur(20px) saturate(160%)',
-                WebkitBackdropFilter: 'blur(20px) saturate(160%)',
-                border: isDark ? '1px solid rgba(255, 255, 255, 0.08)' : '1px solid rgba(15, 23, 42, 0.08)',
-              }}
-            >
-              <Box sx={{ p: 2.2, display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: `1px solid ${theme.palette.divider}` }}>
-                <Box>
-                  <Typography variant="subtitle2" sx={{ fontWeight: 800, fontSize: '0.92rem' }}>
-                    Recently Published Applications
-                  </Typography>
-                  <Typography variant="caption" color="text.secondary">
-                    Active task delivery queue
-                  </Typography>
-                </Box>
-                <Button
-                  size="small"
-                  endIcon={<ArrowForwardIcon sx={{ fontSize: 14 }} />}
-                  onClick={() => navigate('/app-list')}
-                  sx={{ textTransform: 'none', fontSize: '0.75rem', fontWeight: 700 }}
-                >
-                  View All
-                </Button>
-              </Box>
+            <Divider sx={{ borderColor: isDark ? 'rgba(255,255,255,0.07)' : 'rgba(15,23,42,0.07)' }} />
 
-              <Box sx={{ flex: 1, p: 0 }}>
-                {loading ? (
-                  <Box sx={{ p: 2.2, display: 'flex', flexDirection: 'column', gap: 1.5 }}>
-                    {Array.from({ length: 5 }).map((_, i) => (
-                      <Box key={i} sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-                        <Skeleton variant="circular" width={34} height={34} />
-                        <Box sx={{ flex: 1 }}>
-                          <Skeleton variant="text" width="60%" height={18} />
-                          <Skeleton variant="text" width="80%" height={14} />
-                        </Box>
-                      </Box>
-                    ))}
+            {/* Platform Entities Compact Strip */}
+            <Box>
+              <Typography variant="caption" sx={{ fontWeight: 800, color: 'text.secondary', textTransform: 'uppercase', letterSpacing: '0.05em', display: 'block', mb: 1.2 }}>
+                Platform Entities
+              </Typography>
+              <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 1 }}>
+                {[
+                  { label: 'Users', val: entities.users, color: '#06b6d4', icon: <GroupIcon sx={{ fontSize: 15 }} />, path: '/users' },
+                  { label: 'Apps', val: entities.apps, color: '#10b981', icon: <AppsIcon sx={{ fontSize: 15 }} />, path: '/app-list' },
+                  { label: 'Bulkers', val: entities.bulkers, color: '#f59e0b', icon: <HandshakeIcon sx={{ fontSize: 15 }} />, path: '/payments/bulkers' },
+                  { label: 'Providers', val: entities.providers, color: '#6366f1', icon: <StorefrontIcon sx={{ fontSize: 15 }} />, path: '/payments/providers' },
+                  { label: 'Clients', val: entities.clients, color: '#8b5cf6', icon: <BusinessIcon sx={{ fontSize: 15 }} />, path: '/payments/clients' },
+                ].map((e) => (
+                  <Box
+                    key={e.label}
+                    onClick={() => navigate(e.path)}
+                    sx={{
+                      p: 1,
+                      borderRadius: '11px',
+                      textAlign: 'center',
+                      cursor: 'pointer',
+                      bgcolor: isDark ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.025)',
+                      border: isDark ? '1px solid rgba(255,255,255,0.06)' : '1px solid rgba(15,23,42,0.06)',
+                      '&:hover': { borderColor: e.color },
+                    }}
+                  >
+                    <Box sx={{ color: e.color, display: 'flex', justifyContent: 'center', mb: 0.2 }}>{e.icon}</Box>
+                    <Typography variant="subtitle2" sx={{ fontWeight: 900, lineHeight: 1.1 }}>
+                      {loading ? '—' : e.val.toLocaleString()}
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.6rem', fontWeight: 700 }}>
+                      {e.label}
+                    </Typography>
                   </Box>
-                ) : recentApps.length === 0 ? (
-                  <Box sx={{ p: 4, textAlign: 'center' }}>
-                    <Typography variant="caption" color="text.secondary">No apps published yet.</Typography>
-                  </Box>
-                ) : (
-                  <List disablePadding>
-                    {recentApps.map((app, idx) => (
-                      <React.Fragment key={app.task_id || idx}>
-                        <ListItem
-                          onClick={() => navigate(`/app-list?search=${app.task_id}`)}
-                          sx={{
-                            py: 1.1,
-                            px: 2.2,
-                            cursor: 'pointer',
-                            transition: 'all 0.2s ease',
-                            '&:hover': { bgcolor: isDark ? 'rgba(255, 255, 255, 0.03)' : 'rgba(15, 23, 42, 0.03)' },
-                          }}
-                        >
-                          <ListItemAvatar sx={{ minWidth: 42 }}>
-                            <Avatar sx={{ width: 32, height: 32, bgcolor: '#10b981', color: '#fff', fontSize: '0.78rem', fontWeight: 800 }}>
-                              <AppsIcon sx={{ fontSize: 18 }} />
-                            </Avatar>
-                          </ListItemAvatar>
-                          <ListItemText
-                            primary={
-                              <Typography variant="body2" sx={{ fontWeight: 750, fontSize: '0.82rem', color: 'text.primary', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                {app.app_name}
-                              </Typography>
-                            }
-                            secondary={
-                              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mt: 0.2 }}>
-                                <OpenInNewOutlinedIcon sx={{ fontSize: 13, color: 'text.secondary' }} />
-                                <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: '0.72rem', maxWidth: '220px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                  Task #{app.task_id} • {app.app_package}
-                                </Typography>
-                              </Box>
-                            }
-                          />
-                          <Box sx={{ textAlign: 'right', minWidth: 70 }}>
-                            <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: '0.7rem', display: 'block' }}>
-                              {timeAgo(app.created_at)}
-                            </Typography>
-                            <Chip
-                              label={app.status || 'Active'}
-                              size="small"
-                              color={app.status === 'active' || !app.status ? 'success' : 'default'}
-                              sx={{ height: 18, fontSize: '0.62rem', fontWeight: 800, borderRadius: '4px', mt: 0.2, textTransform: 'capitalize' }}
-                            />
-                          </Box>
-                        </ListItem>
-                        {idx < recentApps.length - 1 && <Divider component="li" sx={{ opacity: 0.5 }} />}
-                      </React.Fragment>
-                    ))}
-                  </List>
-                )}
+                ))}
               </Box>
-            </Card>
-          </Grid>
-        )}
+            </Box>
+          </Card>
+        </Grid>
       </Grid>
 
-      {/* Customize Dashboard Modal */}
-      <Dialog
-        open={customizerOpen}
-        onClose={() => setCustomizerOpen(false)}
-        maxWidth="sm"
-        fullWidth
-        PaperProps={{
-          sx: {
-            borderRadius: '24px',
-            bgcolor: isDark ? 'rgba(15, 23, 42, 0.95)' : 'rgba(255, 255, 255, 0.95)',
-            backdropFilter: 'blur(30px)',
-            border: isDark ? '1px solid rgba(255, 255, 255, 0.12)' : '1px solid rgba(15, 23, 42, 0.1)',
-          },
-        }}
-      >
-        <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', px: 3, pt: 2.8, pb: 1 }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-            <TuneIcon sx={{ color: 'primary.main' }} />
-            <Typography variant="h6" sx={{ fontWeight: 800 }}>Customize Executive Dashboard</Typography>
-          </Box>
-          <IconButton size="small" onClick={() => setCustomizerOpen(false)}>
-            <CloseIcon fontSize="small" />
-          </IconButton>
-        </DialogTitle>
-
-        <DialogContent sx={{ px: 3, py: 2 }}>
-          <Typography variant="body2" color="text.secondary" sx={{ mb: 2.5 }}>
-            Personalize your dashboard widgets, target earner milestones, and active feeds. Settings are saved permanently for your admin account.
-          </Typography>
-
-          <Typography variant="subtitle2" sx={{ fontWeight: 800, mb: 1.2 }}>
-            Widget Visibility:
-          </Typography>
-
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, mb: 3 }}>
-            <FormControlLabel
-              control={
-                <Switch
-                  checked={tempPrefs.showStatsRow}
-                  onChange={(e) => setTempPrefs({ ...tempPrefs, showStatsRow: e.target.checked })}
-                  color="primary"
-                />
-              }
-              label={<Typography variant="body2" sx={{ fontWeight: 650 }}>Executive 6-Metric Stat Grid (Row 1)</Typography>}
-            />
-            <FormControlLabel
-              control={
-                <Switch
-                  checked={tempPrefs.showBriefing}
-                  onChange={(e) => setTempPrefs({ ...tempPrefs, showBriefing: e.target.checked })}
-                  color="primary"
-                />
-              }
-              label={<Typography variant="body2" sx={{ fontWeight: 650 }}>Admin Operational Briefing & Goal Tracker</Typography>}
-            />
-            <FormControlLabel
-              control={
-                <Switch
-                  checked={tempPrefs.showQuickActions}
-                  onChange={(e) => setTempPrefs({ ...tempPrefs, showQuickActions: e.target.checked })}
-                  color="primary"
-                />
-              }
-              label={<Typography variant="body2" sx={{ fontWeight: 650 }}>Quick Action Launchpad Grid</Typography>}
-            />
-            <FormControlLabel
-              control={
-                <Switch
-                  checked={tempPrefs.showRecentUsers}
-                  onChange={(e) => setTempPrefs({ ...tempPrefs, showRecentUsers: e.target.checked })}
-                  color="primary"
-                />
-              }
-              label={<Typography variant="body2" sx={{ fontWeight: 650 }}>Recently Registered Earners Feed</Typography>}
-            />
-            <FormControlLabel
-              control={
-                <Switch
-                  checked={tempPrefs.showRecentApps}
-                  onChange={(e) => setTempPrefs({ ...tempPrefs, showRecentApps: e.target.checked })}
-                  color="primary"
-                />
-              }
-              label={<Typography variant="body2" sx={{ fontWeight: 650 }}>Recently Published Applications Feed</Typography>}
-            />
-          </Box>
-
-          <Typography variant="subtitle2" sx={{ fontWeight: 800, mb: 1.2 }}>
-            Custom Platform Target:
-          </Typography>
-          <TextField
-            fullWidth
-            type="number"
-            label="Target Earner Users Milestone"
-            value={tempPrefs.targetGoalUsers}
-            onChange={(e) => setTempPrefs({ ...tempPrefs, targetGoalUsers: Number(e.target.value) || 1000 })}
-            sx={{ mb: 2, '& .MuiOutlinedInput-root': { borderRadius: '14px' } }}
-            helperText="Sets the benchmark number for the live progress bar calculation on your dashboard."
-          />
-        </DialogContent>
-
-        <DialogActions sx={{ px: 3, pb: 2.8, pt: 1, justifyContent: 'space-between' }}>
-          <Button
-            color="inherit"
-            onClick={() => {
-              setTempPrefs(DEFAULT_PREFS);
-              savePrefs(DEFAULT_PREFS);
-              setCustomizerOpen(false);
-            }}
-            sx={{ fontWeight: 700, fontSize: '0.8rem', color: 'text.secondary' }}
-          >
-            Reset to Defaults
-          </Button>
-
-          <Box sx={{ display: 'flex', gap: 1 }}>
-            <Button onClick={() => setCustomizerOpen(false)} color="inherit" sx={{ fontWeight: 700 }}>
-              Cancel
-            </Button>
-            <Button
-              variant="contained"
-              onClick={() => {
-                savePrefs(tempPrefs);
-                setCustomizerOpen(false);
+      {/* ROW 4: QUICK ACTIONS BAR */}
+      <Card elevation={0} sx={{ ...glassCard, p: 2 }}>
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, 1fr)', sm: 'repeat(3, 1fr)', lg: 'repeat(6, 1fr)' }, gap: 1.2 }}>
+          {quickActions.map((act) => (
+            <Box
+              key={act.title}
+              onClick={() => navigate(act.path)}
+              sx={{
+                p: 1.4,
+                borderRadius: '13px',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 1.2,
+                bgcolor: isDark ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.02)',
+                border: isDark ? '1px solid rgba(255,255,255,0.06)' : '1px solid rgba(15,23,42,0.06)',
+                transition: 'all 0.15s ease',
+                '&:hover': {
+                  borderColor: act.color,
+                  bgcolor: `${act.color}10`,
+                },
               }}
-              sx={{ fontWeight: 700, borderRadius: '12px', px: 2.5 }}
             >
-              Apply Changes
-            </Button>
-          </Box>
-        </DialogActions>
-      </Dialog>
+              <Box
+                sx={{
+                  width: 34,
+                  height: 34,
+                  borderRadius: '10px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  bgcolor: `${act.color}18`,
+                  color: act.color,
+                  flexShrink: 0,
+                }}
+              >
+                {act.icon}
+              </Box>
+              <Box sx={{ minWidth: 0 }}>
+                <Typography variant="caption" sx={{ fontWeight: 800, display: 'block', lineHeight: 1.2 }} noWrap>
+                  {act.title}
+                </Typography>
+                <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.64rem' }} noWrap>
+                  {act.desc}
+                </Typography>
+              </Box>
+            </Box>
+          ))}
+        </Box>
+      </Card>
+
+      {/* ROW 5: RECENT ACTIVITY FEEDS */}
+      <Grid container spacing={2.2}>
+        <Grid item xs={12} md={6}>
+          <Card elevation={0} sx={{ ...glassCard, p: 2.2 }}>
+            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.5 }}>
+              <Typography variant="subtitle1" sx={{ fontWeight: 800 }}>
+                Recent Earner Signups
+              </Typography>
+              <Button size="small" endIcon={<ArrowForwardIcon sx={{ fontSize: 14 }} />} onClick={() => navigate('/users')} sx={{ fontWeight: 700, fontSize: '0.72rem', textTransform: 'none' }}>
+                View All
+              </Button>
+            </Box>
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+              {loading
+                ? Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} variant="rounded" height={46} />)
+                : recentUsers.map((u) => {
+                    const name = `${u.first_name || ''} ${u.last_name || ''}`.trim() || u.earner_id;
+                    return (
+                      <Box
+                        key={u.earner_id}
+                        sx={{
+                          px: 1.4,
+                          py: 1,
+                          borderRadius: '12px',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 1,
+                          bgcolor: isDark ? 'rgba(255,255,255,0.025)' : 'rgba(15,23,42,0.02)',
+                        }}
+                      >
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.2, minWidth: 0 }}>
+                          <Avatar sx={{ width: 32, height: 32, fontSize: '0.78rem', fontWeight: 800, bgcolor: 'rgba(6,182,212,0.18)', color: '#06b6d4' }}>
+                            {name[0]?.toUpperCase() || 'U'}
+                          </Avatar>
+                          <Box sx={{ minWidth: 0 }}>
+                            <Typography variant="caption" sx={{ fontWeight: 800, display: 'block' }} noWrap>
+                              {name}
+                            </Typography>
+                            <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.65rem', fontFamily: 'monospace' }} noWrap>
+                              {u.earner_id}
+                            </Typography>
+                          </Box>
+                        </Box>
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.8, flexShrink: 0 }}>
+                          <Typography variant="caption" color="text.disabled" sx={{ fontSize: '0.65rem', display: 'flex', alignItems: 'center', gap: 0.3 }}>
+                            <AccessTimeOutlinedIcon sx={{ fontSize: 12 }} />
+                            {timeAgo(u.created_at)}
+                          </Typography>
+                          <Chip
+                            size="small"
+                            label={u.status || 'Active'}
+                            sx={{
+                              height: 19,
+                              fontSize: '0.62rem',
+                              fontWeight: 800,
+                              bgcolor: 'rgba(16,185,129,0.14)',
+                              color: '#10b981',
+                            }}
+                          />
+                        </Box>
+                      </Box>
+                    );
+                  })}
+            </Box>
+          </Card>
+        </Grid>
+
+        <Grid item xs={12} md={6}>
+          <Card elevation={0} sx={{ ...glassCard, p: 2.2 }}>
+            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.5 }}>
+              <Typography variant="subtitle1" sx={{ fontWeight: 800 }}>
+                Recent Published Apps
+              </Typography>
+              <Button size="small" endIcon={<ArrowForwardIcon sx={{ fontSize: 14 }} />} onClick={() => navigate('/app-list')} sx={{ fontWeight: 700, fontSize: '0.72rem', textTransform: 'none' }}>
+                View All
+              </Button>
+            </Box>
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+              {loading
+                ? Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} variant="rounded" height={46} />)
+                : recentApps.map((a) => (
+                    <Box
+                      key={a.task_id}
+                      sx={{
+                        px: 1.4,
+                        py: 1,
+                        borderRadius: '12px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 1,
+                        bgcolor: isDark ? 'rgba(255,255,255,0.025)' : 'rgba(15,23,42,0.02)',
+                      }}
+                    >
+                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.2, minWidth: 0 }}>
+                        <Chip
+                          size="small"
+                          label={`#${a.task_id}`}
+                          sx={{ height: 22, fontSize: '0.68rem', fontWeight: 800, bgcolor: 'rgba(99,102,241,0.15)', color: '#6366f1' }}
+                        />
+                        <Box sx={{ minWidth: 0 }}>
+                          <Typography variant="caption" sx={{ fontWeight: 800, display: 'block' }} noWrap>
+                            {a.app_name}
+                          </Typography>
+                          <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.65rem' }}>
+                            Sponsor ₹{a.sponsor_amount || 0} • User ₹{a.members_reward || 0}
+                          </Typography>
+                        </Box>
+                      </Box>
+                      <Typography variant="caption" color="text.disabled" sx={{ fontSize: '0.65rem', flexShrink: 0 }}>
+                        {timeAgo(a.created_at)}
+                      </Typography>
+                    </Box>
+                  ))}
+            </Box>
+          </Card>
+        </Grid>
+      </Grid>
     </Box>
   );
 }
