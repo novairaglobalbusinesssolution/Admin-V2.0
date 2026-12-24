@@ -218,6 +218,136 @@ export function calculateMemberEconomics(m, details, desks = [], acceptances = [
 }
 
 /**
+ * Build referral bonus wallet transactions for selected Live earners.
+ * - Credits ₹0.60 to the referrer whenever the referred earner is Live and the referrer exists in profiles
+ *   (no longer requires the referrer to be Live on the same app).
+ * - Matches earner_id / referral_code case-insensitively while preserving canonical DB earner_id.
+ * - Treats null/empty bulker account_type as 'Wallet System' to match BulkerWalletList & BulkerInvoicesList.
+ */
+export async function buildReferralBonusTransactions({
+  supabase,
+  appId,
+  selectedEarners,
+  members = [],
+  desks = [],
+  liveProfiles = [],
+  existingDescriptions = new Set(),
+  generateTrxId
+}) {
+  const normalizeId = (v) => String(v ?? '').trim();
+  const normalizeKey = (v) => normalizeId(v).toUpperCase();
+  const getShortBulkerCode = (id) => normalizeId(id).replace(/^NOVAIRA\/BULKER\//i, '').toUpperCase();
+
+  const isPratik1 = (id) => {
+    const short = getShortBulkerCode(id);
+    return short === 'PRATIK1' || normalizeKey(id).includes('PRATIK1');
+  };
+
+  const findBulkerDesk = (bId) => {
+    if (!bId) return null;
+    const short = getShortBulkerCode(bId);
+    const normLower = normalizeId(bId).toLowerCase();
+    return (desks || []).find(b => {
+      const dbShort = getShortBulkerCode(b.bulker_id);
+      return dbShort === short || normalizeId(b.bulker_id).toLowerCase() === normLower;
+    });
+  };
+
+  const profileByKey = {};
+  (liveProfiles || []).forEach(p => {
+    const k = normalizeKey(p.earner_id);
+    if (k) profileByKey[k] = p;
+  });
+
+  // Collect referrer IDs missing from liveProfiles (e.g. referrer didn't submit this same app)
+  const missingReferrerIds = [];
+  const missingKeysSeen = new Set();
+
+  selectedEarners.forEach(earnerId => {
+    const earnerKey = normalizeKey(earnerId);
+    const profile = profileByKey[earnerKey];
+    const refId = normalizeId(profile?.referral_code);
+    const refKey = normalizeKey(refId);
+    if (refKey && refKey !== earnerKey && !profileByKey[refKey] && !missingKeysSeen.has(refKey)) {
+      missingKeysSeen.add(refKey);
+      missingReferrerIds.push(refId);
+    }
+  });
+
+  if (missingReferrerIds.length > 0) {
+    const { data: extraRefProfiles = [], error: refFetchErr } = await supabase
+      .from('profiles')
+      .select('earner_id, referral_code, bulker_id, fcm_token')
+      .in('earner_id', missingReferrerIds);
+
+    if (refFetchErr) {
+      console.warn('Failed to fetch referrer profiles.', refFetchErr);
+    } else {
+      (extraRefProfiles || []).forEach(p => {
+        const k = normalizeKey(p.earner_id);
+        if (k) profileByKey[k] = p;
+      });
+    }
+  }
+
+  const existingDescKeys = new Set(
+    Array.from(existingDescriptions || []).map(d => normalizeKey(d))
+  );
+
+  const memberByKey = {};
+  (members || []).forEach(m => {
+    const k = normalizeKey(m.earner_id);
+    if (k && !memberByKey[k]) memberByKey[k] = m;
+  });
+
+  const referralTransactions = [];
+  const processedEarnerKeys = new Set();
+
+  selectedEarners.forEach(rawEarnerId => {
+    const earnerKey = normalizeKey(rawEarnerId);
+    if (!earnerKey || processedEarnerKeys.has(earnerKey)) return;
+    processedEarnerKeys.add(earnerKey);
+
+    const profile = profileByKey[earnerKey];
+    const rawReferrerId = normalizeId(profile?.referral_code);
+    const referrerKey = normalizeKey(rawReferrerId);
+
+    if (!referrerKey || referrerKey === earnerKey) return;
+
+    const referrerProfile = profileByKey[referrerKey];
+    if (!referrerProfile) return;
+
+    const earnerBulkerId = profile?.bulker_id || memberByKey[earnerKey]?.bulker_id;
+    const isPratik = isPratik1(earnerBulkerId);
+    const bulkerDesk = findBulkerDesk(earnerBulkerId);
+    const rawAccountType = String(bulkerDesk?.account_type || '').trim().toLowerCase();
+    const isWalletSystem = rawAccountType === '' || rawAccountType === 'wallet system';
+
+    if (!isPratik && !isWalletSystem) return;
+
+    const canonicalEarnerId = normalizeId(profile?.earner_id) || normalizeId(rawEarnerId);
+    const refDesc = `Referral bonus for inviting ${canonicalEarnerId}`;
+    const refDescKey = normalizeKey(refDesc);
+
+    if (!existingDescKeys.has(refDescKey)) {
+      referralTransactions.push({
+        transaction_id: generateTrxId(),
+        earner_id: normalizeId(referrerProfile.earner_id),
+        app_id: appId,
+        amount: 0.60,
+        transaction_type: 'Credit',
+        description: refDesc,
+        status: 'Completed'
+      });
+      existingDescKeys.add(refDescKey);
+      existingDescriptions?.add?.(refDesc);
+    }
+  });
+
+  return referralTransactions;
+}
+
+/**
  * Commit Live / Not Live statuses, wallet transactions, and notifications for a single app
  */
 export async function syncAppLiveSubmissions({
@@ -233,18 +363,28 @@ export async function syncAppLiveSubmissions({
   const toMarkLive = members.filter(m => selectedIds.includes(m.id) && m.status !== 'Live');
   const toMarkNotLive = members.filter(m => !selectedIds.includes(m.id) && m.status !== 'Not Live');
 
-  if (toMarkLive.length === 0 && toMarkNotLive.length === 0) {
+  const normalizeId = (v) => String(v ?? '').trim();
+  const allSelectedEarnersArr = [...new Set(
+    members
+      .filter(m => selectedIds.includes(m.id))
+      .map(m => normalizeId(m.earner_id))
+      .filter(Boolean)
+  )];
+
+  if (toMarkLive.length === 0 && toMarkNotLive.length === 0 && allSelectedEarnersArr.length === 0) {
     return { markedLive: 0, markedNotLive: 0, transactionsCreated: 0, noChanges: true };
   }
 
   let transactionsCreated = 0;
 
-  if (toMarkLive.length > 0) {
-    const { error: updateErr } = await supabase
-      .from('review_submit_data')
-      .update({ status: 'Live' })
-      .in('id', toMarkLive.map(m => m.id));
-    if (updateErr) throw updateErr;
+  if (toMarkLive.length > 0 || allSelectedEarnersArr.length > 0) {
+    if (toMarkLive.length > 0) {
+      const { error: updateErr } = await supabase
+        .from('review_submit_data')
+        .update({ status: 'Live' })
+        .in('id', toMarkLive.map(m => m.id));
+      if (updateErr) throw updateErr;
+    }
 
     const generateTrxId = () => {
       const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
@@ -252,12 +392,6 @@ export async function syncAppLiveSubmissions({
       for (let i = 0; i < 16; i++) res += chars.charAt(Math.floor(Math.random() * chars.length));
       return res;
     };
-
-    const normalizeId = (v) => String(v ?? '').trim();
-    const allSelectedEarnersArr = members
-      .filter(m => selectedIds.includes(m.id))
-      .map(m => normalizeId(m.earner_id))
-      .filter(Boolean);
 
     const { data: liveProfiles = [] } = await supabase
       .from('profiles')
@@ -324,6 +458,21 @@ export async function syncAppLiveSubmissions({
       }
     });
 
+    // Referral Bonuses (for all selected Live earners, including backfilling missed bonuses)
+    const referralTransactions = await buildReferralBonusTransactions({
+      supabase,
+      appId: appDetails.id,
+      selectedEarners: allSelectedEarnersArr,
+      members,
+      desks,
+      liveProfiles,
+      existingDescriptions,
+      generateTrxId
+    });
+    if (referralTransactions.length > 0) {
+      walletTransactions.push(...referralTransactions);
+    }
+
     if (walletTransactions.length > 0) {
       const { error: wErr } = await supabase.from('individual_wallet_transactions').insert(walletTransactions);
       if (wErr) throw wErr;
@@ -350,11 +499,30 @@ export async function syncAppLiveSubmissions({
     if (notLiveErr) throw notLiveErr;
 
     const revertEarnerIds = toMarkNotLive.map(m => m.earner_id);
+    const revertDescriptions = revertEarnerIds.map(id => `Referral bonus for inviting ${id}`);
+    const revertBulkerDescriptions = revertEarnerIds.map(id => `Bulker Reward for Task ID ${appDetails.taskId}: ${appDetails.name} (${id})`);
+
     await supabase
       .from('individual_wallet_transactions')
       .delete()
       .eq('app_id', appDetails.id)
       .in('earner_id', revertEarnerIds);
+
+    await supabase
+      .from('individual_wallet_transactions')
+      .delete()
+      .eq('app_id', appDetails.id)
+      .in('description', revertDescriptions);
+
+    await supabase
+      .from('individual_wallet_transactions')
+      .delete()
+      .eq('app_id', appDetails.id)
+      .in('description', revertBulkerDescriptions);
+  }
+
+  if (toMarkLive.length === 0 && toMarkNotLive.length === 0 && transactionsCreated === 0) {
+    return { markedLive: 0, markedNotLive: 0, transactionsCreated: 0, noChanges: true };
   }
 
   return {

@@ -8,6 +8,7 @@ import {
 } from '@mui/material';
 import { supabase } from '../supabaseClient';
 import { getApiBaseUrl, getApiHeaders } from '../utils/apiConfig';
+import { buildReferralBonusTransactions } from '../utils/liveMatchingUtils';
 import Swal from 'sweetalert2';
 
 // MUI Icons
@@ -532,20 +533,32 @@ export default function LiveListManagement() {
       const toMarkLive = members.filter(m => selectedIds.includes(m.id) && m.status !== 'Live');
       const toMarkNotLive = members.filter(m => !selectedIds.includes(m.id) && m.status !== 'Not Live');
 
-      if (toMarkLive.length === 0 && toMarkNotLive.length === 0) {
+      const normalizeId = (value) => String(value ?? '').trim();
+      const allSelectedEarnersArr = [...new Set(
+        members
+          .filter(m => selectedIds.includes(m.id))
+          .map(m => normalizeId(m.earner_id))
+          .filter(Boolean)
+      )];
+
+      if (toMarkLive.length === 0 && toMarkNotLive.length === 0 && allSelectedEarnersArr.length === 0) {
         setSnack({ open: true, message: 'No live status changes to commit.', severity: 'info' });
         setSaving(false);
         return;
       }
 
-      // 1. Process members newly marked as Live
-      if (toMarkLive.length > 0) {
-        const { error: updateErr } = await supabase
-          .from('review_submit_data')
-          .update({ status: 'Live' })
-          .in('id', toMarkLive.map(m => m.id));
+      let referralBonusesCreated = 0;
 
-        if (updateErr) throw updateErr;
+      // 1. Process members newly marked as Live (and check missed referral bonuses for all selected Live earners)
+      if (toMarkLive.length > 0 || allSelectedEarnersArr.length > 0) {
+        if (toMarkLive.length > 0) {
+          const { error: updateErr } = await supabase
+            .from('review_submit_data')
+            .update({ status: 'Live' })
+            .in('id', toMarkLive.map(m => m.id));
+
+          if (updateErr) throw updateErr;
+        }
 
         const generateTrxId = () => {
           const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
@@ -556,46 +569,12 @@ export default function LiveListManagement() {
           return result;
         };
 
-        const normalizeId = (value) => String(value ?? '').trim();
-
-        const allSelectedEarnersArr = members
-          .filter(m => selectedIds.includes(m.id))
-          .map(m => normalizeId(m.earner_id))
-          .filter(Boolean);
-          
-        const allSelectedEarners = new Set(allSelectedEarnersArr);
-
         const { data: liveProfiles = [], error: profileErr } = await supabase
           .from('profiles')
           .select('earner_id, referral_code, bulker_id, fcm_token')
           .in('earner_id', allSelectedEarnersArr);
 
         if (profileErr) console.warn('Failed to fetch referral references.', profileErr);
-
-        const getShortBulkerCode = (id) => normalizeId(id).replace(/^NOVAIRA\/BULKER\//i, '').toUpperCase();
-
-        const isPratik1 = (id) => {
-          const short = getShortBulkerCode(id);
-          return short === 'PRATIK1' || normalizeId(id).toUpperCase().includes('PRATIK1');
-        };
-
-        const findBulkerDesk = (bId) => {
-          if (!bId) return null;
-          const short = getShortBulkerCode(bId);
-          return (bulkerDesksList || []).find(b => {
-            const dbShort = getShortBulkerCode(b.bulker_id);
-            return dbShort === short || normalizeId(b.bulker_id).toLowerCase() === normalizeId(bId).toLowerCase();
-          });
-        };
-
-        const findBulkerAcceptance = (bId) => {
-          if (!bId) return null;
-          const short = getShortBulkerCode(bId);
-          return (appAcceptancesList || []).find(a => {
-            const aShort = getShortBulkerCode(a.bulker_id);
-            return aShort === short || normalizeId(a.bulker_id).toLowerCase() === normalizeId(bId).toLowerCase();
-          });
-        };
 
         const { data: existingTxns } = await supabase
           .from('individual_wallet_transactions')
@@ -663,45 +642,21 @@ export default function LiveListManagement() {
           }
         });
 
-        // Referral Bonuses
-        allSelectedEarners.forEach(normalizedEarnerId => {
-          const profile = profileByEarner[normalizedEarnerId];
-          const referrerId = normalizeId(profile?.referral_code);
-
-          const isReferralEligible = (
-            referrerId &&
-            referrerId !== '' &&
-            referrerId !== normalizedEarnerId &&
-            allSelectedEarners.has(normalizedEarnerId) &&
-            allSelectedEarners.has(referrerId)
-          );
-
-          if (isReferralEligible) {
-            const earnerBulkerId = profile?.bulker_id || (members.find(m => normalizeId(m.earner_id) === normalizedEarnerId)?.bulker_id);
-            const isPratik = isPratik1(earnerBulkerId);
-            const bulkerDesk = findBulkerDesk(earnerBulkerId);
-            const isWalletSystem = String(bulkerDesk?.account_type || '').trim().toLowerCase() === 'wallet system';
-
-            if (!isPratik && !isWalletSystem) return;
-
-            const referrerProfile = profileByEarner[referrerId];
-            if (referrerProfile) {
-              const refDesc = `Referral bonus for inviting ${normalizedEarnerId}`;
-              if (!existingDescriptions.has(refDesc)) {
-                walletTransactions.push({
-                  transaction_id: generateTrxId(),
-                  earner_id: referrerId,
-                  app_id: appDetails.id,
-                  amount: 0.60,
-                  transaction_type: 'Credit',
-                  description: refDesc,
-                  status: 'Completed'
-                });
-                existingDescriptions.add(refDesc);
-              }
-            }
-          }
+        // Referral Bonuses (for all selected Live earners, including valid referrers not on the same app)
+        const referralTransactions = await buildReferralBonusTransactions({
+          supabase,
+          appId: appDetails.id,
+          selectedEarners: allSelectedEarnersArr,
+          members,
+          desks: bulkerDesksList,
+          liveProfiles,
+          existingDescriptions,
+          generateTrxId
         });
+        referralBonusesCreated = referralTransactions.length;
+        if (referralTransactions.length > 0) {
+          walletTransactions.push(...referralTransactions);
+        }
 
         if (walletTransactions.length > 0) {
           const { error: walletErr } = await supabase.from('individual_wallet_transactions').insert(walletTransactions);
@@ -752,9 +707,15 @@ export default function LiveListManagement() {
           .in('description', revertBulkerDescriptions);
       }
 
+      if (toMarkLive.length === 0 && toMarkNotLive.length === 0 && referralBonusesCreated === 0) {
+        setSnack({ open: true, message: 'No live status changes or missing referral bonuses to commit.', severity: 'info' });
+        setSaving(false);
+        return;
+      }
+
       Swal.fire({
         title: 'Live List Synchronized!',
-        text: `Successfully verified: ${toMarkLive.length} confirmed Live, ${toMarkNotLive.length} marked Not Live.`,
+        text: `Successfully verified: ${toMarkLive.length} confirmed Live, ${toMarkNotLive.length} marked Not Live, ${referralBonusesCreated} referral bonuses credited.`,
         icon: 'success',
         confirmButtonColor: '#10b981',
         background: isDark ? '#0f172a' : '#fff',
