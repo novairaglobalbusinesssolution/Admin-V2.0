@@ -8,6 +8,8 @@ import AddIcon from '@mui/icons-material/Add';
 import SaveIcon from '@mui/icons-material/Save';
 import PowerSettingsNewIcon from '@mui/icons-material/PowerSettingsNew';
 import RestoreIcon from '@mui/icons-material/Restore';
+import ContentCopyIcon from '@mui/icons-material/ContentCopy';
+import DeleteIcon from '@mui/icons-material/Delete';
 import { getApiBaseUrl, getApiHeaders } from '../utils/apiConfig';
 
 const ANIMATION_OPTIONS = ['none', 'snow', 'sparkles', 'confetti', 'diya'];
@@ -75,6 +77,30 @@ const THEME_PRESETS = [
       background_dark: '#1A0E08',
       greeting_text: 'Happy Diwali! Shine bright today',
       festival_animation: 'diya',
+      seasonal_mode: 'DEFAULT',
+      snow_effect_enabled: false,
+      aurora_enabled: false,
+      twinkle_enabled: true,
+    },
+  },
+  {
+    key: 'durga_puja',
+    label: 'Durga Puja',
+    emoji: '🌺',
+    name: 'Durga Puja',
+    config: {
+      primary_color: '#C2410C',
+      accent_color: '#F59E0B',
+      gradient_start: '#991B1B',
+      gradient_end: '#EA580C',
+      background_light: '#FFF8F2',
+      background_dark: '#1A0B0A',
+      greeting_text: 'Shubho Sharodiya!',
+      festival_animation: 'diya',
+      seasonal_mode: 'DEFAULT',
+      snow_effect_enabled: false,
+      aurora_enabled: false,
+      twinkle_enabled: true,
     },
   },
   {
@@ -291,6 +317,41 @@ export default function AppThemesAdmin() {
     }
   };
 
+  const duplicateTheme = async (row) => {
+    try {
+      const resp = await fetch(`${getApiBaseUrl()}/api/admin/themes/${row.id}/duplicate`, {
+        method: 'POST',
+        headers: getApiHeaders(),
+      });
+      const json = await resp.json();
+      if (!resp.ok) setStatus({ type: 'error', text: json.error || 'Duplicate failed.' });
+      else {
+        setStatus({ type: 'success', text: `Duplicated "${row.name}" as draft.` });
+        loadThemes();
+      }
+    } catch (err) {
+      setStatus({ type: 'error', text: err.message });
+    }
+  };
+
+  const deleteDraft = async (row) => {
+    try {
+      const resp = await fetch(`${getApiBaseUrl()}/api/admin/themes/${row.id}`, {
+        method: 'DELETE',
+        headers: getApiHeaders(),
+      });
+      const json = await resp.json();
+      if (!resp.ok) setStatus({ type: 'error', text: json.error || 'Delete failed.' });
+      else {
+        setStatus({ type: 'success', text: `Deleted draft "${row.name}".` });
+        if (form.id === row.id) setForm(EMPTY_FORM);
+        loadThemes();
+      }
+    } catch (err) {
+      setStatus({ type: 'error', text: err.message });
+    }
+  };
+
   const toggleKillSwitch = async () => {
     const existing = themes.find((t) => t.is_kill_switch);
     if (existing) {
@@ -429,13 +490,23 @@ export default function AppThemesAdmin() {
                         <Chip label={t.is_active ? 'LIVE' : 'OFF'} color={t.is_active ? 'success' : 'default'} size="small" />
                       </Stack>
                     </Stack>
-                    <Stack direction="row" spacing={1} mt={1}>
+                    <Stack direction="row" spacing={0.5} flexWrap="wrap" mt={1}>
                       <Button size="small" onClick={(e) => { e.stopPropagation(); toggleActive(t, !t.is_active); }}>
                         {t.is_active ? 'Deactivate' : 'Publish'}
                       </Button>
                       {!t.is_kill_switch && (
-                        <Button size="small" startIcon={<RestoreIcon />} onClick={(e) => { e.stopPropagation(); rollbackTo(t); }}>
-                          Rollback here
+                        <>
+                          <Button size="small" startIcon={<RestoreIcon />} onClick={(e) => { e.stopPropagation(); rollbackTo(t); }}>
+                            Rollback
+                          </Button>
+                          <Button size="small" startIcon={<ContentCopyIcon />} onClick={(e) => { e.stopPropagation(); duplicateTheme(t); }}>
+                            Copy
+                          </Button>
+                        </>
+                      )}
+                      {!t.is_active && !t.is_default && !t.is_kill_switch && (
+                        <Button size="small" color="error" startIcon={<DeleteIcon />} onClick={(e) => { e.stopPropagation(); deleteDraft(t); }}>
+                          Delete
                         </Button>
                       )}
                     </Stack>

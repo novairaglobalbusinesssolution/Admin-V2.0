@@ -100,6 +100,70 @@ function registerRemoteConfigRoutes(app) {
     }
   });
 
+  // DELETE draft (inactive, non-default, non-kill-switch) theme only
+  app.delete('/api/admin/themes/:id', requireAdminKey, async (req, res) => {
+    const client = getSystemAdminClient();
+    if (!client) {
+      return res.status(503).json({
+        error: 'Server missing SUPABASE_SYSTEM_SERVICE_ROLE_KEY in backend environment.',
+      });
+    }
+    try {
+      const { data: existing, error: fetchErr } = await client
+        .from('app_themes')
+        .select('id, is_active, is_default, is_kill_switch')
+        .eq('id', req.params.id)
+        .maybeSingle();
+      if (fetchErr) return res.status(500).json({ error: fetchErr.message });
+      if (!existing) return res.status(404).json({ error: 'Theme not found.' });
+      if (existing.is_active || existing.is_default || existing.is_kill_switch) {
+        return res.status(400).json({ error: 'Only inactive draft themes can be deleted.' });
+      }
+      const { error } = await client.from('app_themes').delete().eq('id', req.params.id);
+      if (error) return res.status(500).json({ error: error.message });
+      return res.json({ ok: true });
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  });
+
+  // DUPLICATE a theme as an inactive draft
+  app.post('/api/admin/themes/:id/duplicate', requireAdminKey, async (req, res) => {
+    const client = getSystemAdminClient();
+    if (!client) {
+      return res.status(503).json({
+        error: 'Server missing SUPABASE_SYSTEM_SERVICE_ROLE_KEY in backend environment.',
+      });
+    }
+    try {
+      const { data: src, error: fetchErr } = await client
+        .from('app_themes')
+        .select('*')
+        .eq('id', req.params.id)
+        .maybeSingle();
+      if (fetchErr) return res.status(500).json({ error: fetchErr.message });
+      if (!src) return res.status(404).json({ error: 'Theme not found.' });
+      const copyPayload = {
+        name: `${src.name} (Copy)`,
+        priority: src.priority || 0,
+        min_app_version: src.min_app_version || 1,
+        schema_version: src.schema_version || 1,
+        is_active: false,
+        is_default: false,
+        is_kill_switch: false,
+        start_at: src.start_at || null,
+        end_at: src.end_at || null,
+        config: src.config || {},
+        updated_at: new Date().toISOString(),
+      };
+      const { data, error } = await client.from('app_themes').insert([copyPayload]).select().single();
+      if (error) return res.status(500).json({ error: error.message });
+      return res.json({ data });
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  });
+
   // PUBLISH / DEACTIVATE theme
   app.patch('/api/admin/themes/:id/active', requireAdminKey, async (req, res) => {
     const client = getSystemAdminClient();
