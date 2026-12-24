@@ -227,6 +227,7 @@ export function calculateMemberEconomics(m, details, desks = [], acceptances = [
 export async function buildReferralBonusTransactions({
   supabase,
   appId,
+  appName = '',
   selectedEarners,
   members = [],
   desks = [],
@@ -301,6 +302,7 @@ export async function buildReferralBonusTransactions({
   });
 
   const referralTransactions = [];
+  const referralNotifications = [];
   const processedEarnerKeys = new Set();
 
   selectedEarners.forEach(rawEarnerId => {
@@ -326,25 +328,37 @@ export async function buildReferralBonusTransactions({
     if (!isPratik && !isWalletSystem) return;
 
     const canonicalEarnerId = normalizeId(profile?.earner_id) || normalizeId(rawEarnerId);
+    const canonicalReferrerId = normalizeId(referrerProfile.earner_id);
     const refDesc = `Referral bonus for inviting ${canonicalEarnerId}`;
     const refDescKey = normalizeKey(refDesc);
 
     if (!existingDescKeys.has(refDescKey)) {
       referralTransactions.push({
         transaction_id: generateTrxId(),
-        earner_id: normalizeId(referrerProfile.earner_id),
+        earner_id: canonicalReferrerId,
         app_id: appId,
         amount: 0.60,
         transaction_type: 'Credit',
         description: refDesc,
         status: 'Completed'
       });
+
+      const earnerShortId = canonicalEarnerId.split('/').pop() || canonicalEarnerId;
+      const appSuffix = appName ? ` (${appName})` : '';
+      referralNotifications.push({
+        earner_id: canonicalReferrerId,
+        fcm_token: referrerProfile.fcm_token || null,
+        title: 'Referral Bonus Credited',
+        body: `You received Rs. 0.60 referral bonus for inviting ${earnerShortId}${appSuffix}.`,
+        type: 'wallet'
+      });
+
       existingDescKeys.add(refDescKey);
       existingDescriptions?.add?.(refDesc);
     }
   });
 
-  return referralTransactions;
+  return { referralTransactions, referralNotifications };
 }
 
 /**
@@ -459,9 +473,10 @@ export async function syncAppLiveSubmissions({
     });
 
     // Referral Bonuses (for all selected Live earners, including backfilling missed bonuses)
-    const referralTransactions = await buildReferralBonusTransactions({
+    const { referralTransactions, referralNotifications } = await buildReferralBonusTransactions({
       supabase,
       appId: appDetails.id,
+      appName: appDetails.name,
       selectedEarners: allSelectedEarnersArr,
       members,
       desks,
@@ -471,6 +486,7 @@ export async function syncAppLiveSubmissions({
     });
     if (referralTransactions.length > 0) {
       walletTransactions.push(...referralTransactions);
+      primaryNotifications.push(...referralNotifications);
     }
 
     if (walletTransactions.length > 0) {
@@ -502,11 +518,13 @@ export async function syncAppLiveSubmissions({
     const revertDescriptions = revertEarnerIds.map(id => `Referral bonus for inviting ${id}`);
     const revertBulkerDescriptions = revertEarnerIds.map(id => `Bulker Reward for Task ID ${appDetails.taskId}: ${appDetails.name} (${id})`);
 
+    // Only revert the personal task reward — NEVER delete referral bonuses or bulker rewards earned by this user
     await supabase
       .from('individual_wallet_transactions')
       .delete()
       .eq('app_id', appDetails.id)
-      .in('earner_id', revertEarnerIds);
+      .in('earner_id', revertEarnerIds)
+      .ilike('description', 'Reward for Task ID%');
 
     await supabase
       .from('individual_wallet_transactions')

@@ -34,6 +34,9 @@ import AttachMoneyIcon from '@mui/icons-material/AttachMoney';
 import MonetizationOnIcon from '@mui/icons-material/MonetizationOn';
 import ClearIcon from '@mui/icons-material/Clear';
 import KeyboardReturnIcon from '@mui/icons-material/KeyboardReturn';
+import CardGiftcardIcon from '@mui/icons-material/CardGiftcard';
+import SortByAlphaIcon from '@mui/icons-material/SortByAlpha';
+import FilterListIcon from '@mui/icons-material/FilterList';
 
 export default function LiveListManagement() {
   const theme = useTheme();
@@ -46,6 +49,9 @@ export default function LiveListManagement() {
   const [members, setMembers] = useState([]);
   const [selectedIds, setSelectedIds] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [sortBy, setSortBy] = useState('alpha-asc'); // 'alpha-asc' | 'alpha-desc' | 'default' | 'bulker' | 'selected'
+  const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'selected' | 'unselected' | 'referral'
+  const [bulkerFilter, setBulkerFilter] = useState('ALL');
 
   // Cached Bulker Desks & Acceptances for real-time calculations
   const [bulkerDesksList, setBulkerDesksList] = useState([]);
@@ -199,24 +205,64 @@ export default function LiveListManagement() {
       
       let finalMembers = revData || [];
 
-      // 3. Fetch Earner Names from profiles
+      // 3. Fetch Earner Names & Referral References from profiles
       if (finalMembers.length > 0) {
-        const earnerIds = [...new Set(finalMembers.map(m => m.earner_id))];
+        const normalizeId = (val) => String(val ?? '').trim();
+        const normalizeKey = (val) => normalizeId(val).toUpperCase();
+        const getShortBulkerCode = (id) => normalizeId(id).replace(/^NOVAIRA\/BULKER\//i, '').toUpperCase();
+        const isPratik1 = (id) => {
+          const short = getShortBulkerCode(id);
+          return short === 'PRATIK1' || normalizeKey(id).includes('PRATIK1');
+        };
+
+        const earnerIds = [...new Set(finalMembers.map(m => normalizeId(m.earner_id)).filter(Boolean))];
 
         const profilesRes = await supabase
           .from('profiles')
-          .select('earner_id, first_name, last_name, bulker_id')
+          .select('earner_id, first_name, last_name, bulker_id, referral_code')
           .in('earner_id', earnerIds);
-          
+
+        const profileMapByKey = {};
         const nameMap = {};
         if (!profilesRes.error && profilesRes.data) {
           profilesRes.data.forEach(p => {
+            const key = normalizeKey(p.earner_id);
+            profileMapByKey[key] = p;
             nameMap[p.earner_id] = `${p.first_name || ''} ${p.last_name || ''}`.trim();
           });
         }
+
+        // Fetch any referrer profiles not present in this app's submissions (for real-time referral audit)
+        const missingRefIds = [];
+        const missingRefKeys = new Set();
+        Object.values(profileMapByKey).forEach(p => {
+          const refId = normalizeId(p.referral_code);
+          const refKey = normalizeKey(refId);
+          if (refKey && refKey !== normalizeKey(p.earner_id) && !profileMapByKey[refKey] && !missingRefKeys.has(refKey)) {
+            missingRefKeys.add(refKey);
+            missingRefIds.push(refId);
+          }
+        });
+
+        if (missingRefIds.length > 0) {
+          const { data: extraRefProfiles = [], error: extraRefErr } = await supabase
+            .from('profiles')
+            .select('earner_id, first_name, last_name')
+            .in('earner_id', missingRefIds);
+          if (!extraRefErr && extraRefProfiles) {
+            extraRefProfiles.forEach(p => {
+              const key = normalizeKey(p.earner_id);
+              if (key) {
+                profileMapByKey[key] = p;
+                nameMap[p.earner_id] = `${p.first_name || ''} ${p.last_name || ''}`.trim();
+              }
+            });
+          }
+        }
         
         finalMembers = finalMembers.map(m => {
-          let eName = nameMap[m.earner_id];
+          const earnerProfile = profileMapByKey[normalizeKey(m.earner_id)];
+          let eName = nameMap[m.earner_id] || (earnerProfile ? `${earnerProfile.first_name || ''} ${earnerProfile.last_name || ''}`.trim() : '');
           if (!eName) {
             if (m.earner_id && !m.earner_id.startsWith('NOVAIRA/')) {
               eName = m.earner_id;
@@ -229,30 +275,59 @@ export default function LiveListManagement() {
           const eShortId = m.earner_id ? m.earner_id.split('/').pop() : '';
           
           const mShortBulker = m.bulker_id ? m.bulker_id.split('/').pop() : '';
-          let bName = 'Unknown';
-          let bAccountType = 'Manual';
-          if (loadedBulkerDesks.length > 0) {
-            const bMatch = loadedBulkerDesks.find(b => {
+          let bName = 'Direct';
+          let bAccountType = 'Wallet System';
+          let bMatch = null;
+          if (loadedBulkerDesks.length > 0 && m.bulker_id) {
+            bMatch = loadedBulkerDesks.find(b => {
                const dbShort = b.bulker_id ? b.bulker_id.split('/').pop() : '';
                return dbShort.toUpperCase() === mShortBulker.toUpperCase() || b.bulker_id === m.bulker_id;
             });
             if (bMatch) {
               bName = bMatch.full_name;
-              bAccountType = bMatch.account_type || 'Manual';
+              bAccountType = bMatch.account_type || 'Wallet System';
+            } else {
+              bName = 'Unknown';
+              bAccountType = 'Wallet System';
             }
           }
 
+          // Real-time Referral Eligibility (matches buildReferralBonusTransactions 100%)
+          const rawRefId = normalizeId(earnerProfile?.referral_code);
+          const refKey = normalizeKey(rawRefId);
+          const earnerKey = normalizeKey(m.earner_id);
+          const referrerProfile = (refKey && refKey !== earnerKey) ? profileMapByKey[refKey] : null;
+          const effectiveBulkerId = earnerProfile?.bulker_id || m.bulker_id;
+          const effectiveBulkerShort = getShortBulkerCode(effectiveBulkerId);
+          const effectiveDesk = bMatch || (loadedBulkerDesks || []).find(b =>
+            getShortBulkerCode(b.bulker_id) === effectiveBulkerShort ||
+            normalizeId(b.bulker_id).toLowerCase() === normalizeId(effectiveBulkerId).toLowerCase()
+          );
+          const rawAccType = String(effectiveDesk?.account_type || '').trim().toLowerCase();
+          const isWalletSystem = rawAccType === '' || rawAccType === 'wallet system';
+          const isReferralEligible = Boolean(referrerProfile && (isPratik1(effectiveBulkerId) || isWalletSystem));
+          const referrerName = referrerProfile
+            ? (`${referrerProfile.first_name || ''} ${referrerProfile.last_name || ''}`.trim() || referrerProfile.earner_id.split('/').pop())
+            : '';
+
           return {
             ...m,
+            bulker_code: mShortBulker ? mShortBulker.toUpperCase() : 'DIRECT',
             bulker_account_type: bAccountType,
             bulker_full_name: bName,
             formatted_earner: `${eName} (${eShortId})`,
-            formatted_bulker: `${bName} (${mShortBulker})`
+            formatted_bulker: mShortBulker ? `${bName} (${mShortBulker})` : 'Direct',
+            referral_code: rawRefId || '',
+            referrer_earner_id: referrerProfile?.earner_id || '',
+            referrer_name: referrerName,
+            is_referral_eligible: isReferralEligible
           };
         });
       }
 
       setMembers(finalMembers);
+      setBulkerFilter('ALL');
+      setStatusFilter('all');
       
       if (preserveSelected) {
         setSelectedIds(prev => {
@@ -290,17 +365,72 @@ export default function LiveListManagement() {
     fetchAppDetailsById(taskIdInput);
   };
 
-  // Filtered members by search query
+  // O(1) lookup set for instant toggle/render performance
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+  // Unique bulker filter options with member counts
+  const bulkerFilterOptions = useMemo(() => {
+    const map = {};
+    members.forEach(m => {
+      const code = m.bulker_code || 'DIRECT';
+      if (!map[code]) {
+        map[code] = { code, name: m.bulker_full_name || code, count: 0 };
+      }
+      map[code].count += 1;
+    });
+    return Object.values(map).sort((a, b) => a.name.localeCompare(b.name));
+  }, [members]);
+
+  // Filtered & sorted members (smooth A→Z, Z→A, Bulker, Selected First)
   const filteredMembers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return members;
-    return members.filter(m => 
-      (m.submitted_username && m.submitted_username.toLowerCase().includes(q)) ||
-      (m.formatted_earner && m.formatted_earner.toLowerCase().includes(q)) ||
-      (m.formatted_bulker && m.formatted_bulker.toLowerCase().includes(q)) ||
-      (m.earner_id && m.earner_id.toLowerCase().includes(q))
-    );
-  }, [members, searchQuery]);
+    let list = members;
+
+    if (bulkerFilter !== 'ALL') {
+      list = list.filter(m => (m.bulker_code || 'DIRECT') === bulkerFilter);
+    }
+
+    if (statusFilter === 'selected') {
+      list = list.filter(m => selectedIdSet.has(m.id));
+    } else if (statusFilter === 'unselected') {
+      list = list.filter(m => !selectedIdSet.has(m.id));
+    } else if (statusFilter === 'referral') {
+      list = list.filter(m => m.is_referral_eligible);
+    }
+
+    if (q) {
+      list = list.filter(m =>
+        (m.submitted_username && m.submitted_username.toLowerCase().includes(q)) ||
+        (m.formatted_earner && m.formatted_earner.toLowerCase().includes(q)) ||
+        (m.formatted_bulker && m.formatted_bulker.toLowerCase().includes(q)) ||
+        (m.earner_id && m.earner_id.toLowerCase().includes(q)) ||
+        (m.referrer_name && m.referrer_name.toLowerCase().includes(q))
+      );
+    }
+
+    if (sortBy === 'default') return list;
+
+    const sorted = [...list];
+    sorted.sort((a, b) => {
+      const nameA = String(a.submitted_username || a.formatted_earner || '').trim().toLowerCase();
+      const nameB = String(b.submitted_username || b.formatted_earner || '').trim().toLowerCase();
+      if (sortBy === 'alpha-asc') return nameA.localeCompare(nameB, undefined, { numeric: true, sensitivity: 'base' });
+      if (sortBy === 'alpha-desc') return nameB.localeCompare(nameA, undefined, { numeric: true, sensitivity: 'base' });
+      if (sortBy === 'bulker') {
+        const bCmp = String(a.bulker_full_name || '').localeCompare(String(b.bulker_full_name || ''), undefined, { sensitivity: 'base' });
+        if (bCmp !== 0) return bCmp;
+        return nameA.localeCompare(nameB, undefined, { numeric: true, sensitivity: 'base' });
+      }
+      if (sortBy === 'selected') {
+        const sA = selectedIdSet.has(a.id) ? 0 : 1;
+        const sB = selectedIdSet.has(b.id) ? 0 : 1;
+        if (sA !== sB) return sA - sB;
+        return nameA.localeCompare(nameB, undefined, { numeric: true, sensitivity: 'base' });
+      }
+      return 0;
+    });
+    return sorted;
+  }, [members, searchQuery, bulkerFilter, statusFilter, sortBy, selectedIdSet]);
 
   // Helper to calculate payout & bulker profit according to the exact rules:
   // 1. Pratik Bulker (PRATIK1) members -> ₹8.00 each, bulker gets (assignedAmount - 8)
@@ -380,7 +510,11 @@ export default function LiveListManagement() {
   };
 
   // =========================================================================
-  // REAL-TIME FINANCIAL & BULKER-WISE TELEMETRY CALCULATION AS PER SELECTION
+  // REAL-TIME FINANCIAL, REFERRAL & BULKER-WISE PROFIT CALCULATION
+  // Formula:
+  //   - Direct / ₹8 member (app ₹12): 12 - 8 = ₹4 profit (minus ₹0.60 if referred)
+  //   - Bulker ₹11 rate (app ₹12):    12 - 11 = ₹1 profit (minus ₹0.60 if referred)
+  //   - Net Platform Profit = Sponsor Billing - Earner Payout - Bulker Profit - Referral Bonus
   // =========================================================================
   const liveEconomics = useMemo(() => {
     if (!appDetails || members.length === 0) {
@@ -389,23 +523,43 @@ export default function LiveListManagement() {
         totalSponsorBilling: 0,
         totalMemberPayout: 0,
         totalBulkerProfit: 0,
+        totalPayoutCost: 0,
+        grossProfitBeforeReferral: 0,
+        totalReferralBonus: 0,
+        eligibleReferralCount: 0,
         netPlatformProfit: 0,
         bulkerBreakdown: []
       };
     }
 
+    const REFERRAL_BONUS_RATE = 0.60;
     let totalSponsorBilling = 0;
     let totalMemberPayout = 0;
     let totalBulkerProfit = 0;
+    let totalReferralBonus = 0;
+    let eligibleReferralCount = 0;
 
     const bulkerMap = {};
+    const seenReferralEarnerKeys = new Set();
 
-    const selectedMembersList = members.filter(m => selectedIds.includes(m.id));
+    const selectedMembersList = members.filter(m => selectedIdSet.has(m.id));
 
     selectedMembersList.forEach(m => {
-      totalSponsorBilling += appDetails.rawSponsorAmount;
+      const sponsorAmt = appDetails.rawSponsorAmount || 0;
+      totalSponsorBilling += sponsorAmt;
 
       const eco = calculateMemberEconomics(m, appDetails, bulkerDesksList, appAcceptancesList);
+      const payoutCost = eco.userReward + eco.bulkerProfit;
+
+      // Exact deduplicated real-time referral bonus matching buildReferralBonusTransactions
+      const earnerKey = String(m.earner_id || '').trim().toUpperCase();
+      let refBonus = 0;
+      if (m.is_referral_eligible && earnerKey && !seenReferralEarnerKeys.has(earnerKey)) {
+        seenReferralEarnerKeys.add(earnerKey);
+        refBonus = REFERRAL_BONUS_RATE;
+        totalReferralBonus += refBonus;
+        eligibleReferralCount += 1;
+      }
 
       totalMemberPayout += eco.userReward;
       totalBulkerProfit += eco.bulkerProfit;
@@ -415,28 +569,45 @@ export default function LiveListManagement() {
           code: eco.bulkerCode,
           name: eco.bulkerName,
           count: 0,
+          sponsorRevenue: 0,
           memberAmount: 0,
           bulkerProfit: 0,
-          totalCost: 0
+          grossCost: 0,
+          referralBonus: 0,
+          referralCount: 0,
+          grossProfit: 0,
+          netProfit: 0
         };
       }
-      bulkerMap[eco.bulkerCode].count += 1;
-      bulkerMap[eco.bulkerCode].memberAmount += eco.userReward;
-      bulkerMap[eco.bulkerCode].bulkerProfit += eco.bulkerProfit;
-      bulkerMap[eco.bulkerCode].totalCost += (eco.userReward + eco.bulkerProfit);
+      const bEntry = bulkerMap[eco.bulkerCode];
+      bEntry.count += 1;
+      bEntry.sponsorRevenue += sponsorAmt;
+      bEntry.memberAmount += eco.userReward;
+      bEntry.bulkerProfit += eco.bulkerProfit;
+      bEntry.grossCost += payoutCost;
+      bEntry.referralBonus += refBonus;
+      if (refBonus > 0) bEntry.referralCount += 1;
+      bEntry.grossProfit = bEntry.sponsorRevenue - bEntry.grossCost;
+      bEntry.netProfit = bEntry.grossProfit - bEntry.referralBonus;
     });
 
-    const netPlatformProfit = totalSponsorBilling - totalMemberPayout - totalBulkerProfit;
+    const totalPayoutCost = totalMemberPayout + totalBulkerProfit;
+    const grossProfitBeforeReferral = totalSponsorBilling - totalPayoutCost;
+    const netPlatformProfit = grossProfitBeforeReferral - totalReferralBonus;
 
     return {
       selectedCount: selectedMembersList.length,
       totalSponsorBilling,
       totalMemberPayout,
       totalBulkerProfit,
+      totalPayoutCost,
+      grossProfitBeforeReferral,
+      totalReferralBonus,
+      eligibleReferralCount,
       netPlatformProfit,
-      bulkerBreakdown: Object.values(bulkerMap)
+      bulkerBreakdown: Object.values(bulkerMap).sort((a, b) => b.count - a.count)
     };
-  }, [appDetails, members, selectedIds, bulkerDesksList, appAcceptancesList]);
+  }, [appDetails, members, selectedIdSet, bulkerDesksList, appAcceptancesList]);
 
   // =========================================================================
   // SMART SELECTION WITH AUTO-CLEAR & AUTO-FOCUS SEARCH BOX
@@ -643,9 +814,10 @@ export default function LiveListManagement() {
         });
 
         // Referral Bonuses (for all selected Live earners, including valid referrers not on the same app)
-        const referralTransactions = await buildReferralBonusTransactions({
+        const { referralTransactions, referralNotifications } = await buildReferralBonusTransactions({
           supabase,
           appId: appDetails.id,
+          appName: appDetails.name,
           selectedEarners: allSelectedEarnersArr,
           members,
           desks: bulkerDesksList,
@@ -656,6 +828,7 @@ export default function LiveListManagement() {
         referralBonusesCreated = referralTransactions.length;
         if (referralTransactions.length > 0) {
           walletTransactions.push(...referralTransactions);
+          primaryNotifications.push(...referralNotifications);
         }
 
         if (walletTransactions.length > 0) {
@@ -687,11 +860,13 @@ export default function LiveListManagement() {
         const revertEarnerIds = toMarkNotLive.map(m => m.earner_id);
         const revertDescriptions = revertEarnerIds.map(id => `Referral bonus for inviting ${id}`);
 
+        // Only revert the personal task reward — NEVER delete referral bonuses or bulker rewards earned by this user
         await supabase
           .from('individual_wallet_transactions')
           .delete()
           .eq('app_id', appDetails.id)
-          .in('earner_id', revertEarnerIds);
+          .in('earner_id', revertEarnerIds)
+          .ilike('description', 'Reward for Task ID%');
 
         await supabase
           .from('individual_wallet_transactions')
@@ -1297,12 +1472,12 @@ export default function LiveListManagement() {
                 />
               </Box>
 
-              {/* 4 Financial Metric Pods */}
+              {/* 5 Financial Metric Pods (Including Real-Time Referral Bonus Deduction) */}
               <Box
                 sx={{
                   display: 'grid',
-                  gridTemplateColumns: { xs: 'repeat(2, 1fr)', md: 'repeat(4, 1fr)' },
-                  gap: 2,
+                  gridTemplateColumns: { xs: 'repeat(2, 1fr)', md: 'repeat(3, 1fr)', lg: 'repeat(5, 1fr)' },
+                  gap: 1.5,
                   width: '100%'
                 }}
               >
@@ -1317,11 +1492,11 @@ export default function LiveListManagement() {
                     bgcolor: isDark ? 'rgba(99,102,241,0.08)' : 'rgba(99,102,241,0.04)',
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: 0.5
+                    gap: 0.4
                   }}
                 >
                   <Typography variant="caption" sx={{ fontWeight: 800, color: '#6366f1' }}>
-                    TOTAL CLIENT BILLING
+                    CLIENT BILLING
                   </Typography>
                   <Typography variant="h5" sx={{ fontWeight: 800, color: '#6366f1' }}>
                     ₹{liveEconomics.totalSponsorBilling.toFixed(2)}
@@ -1342,14 +1517,14 @@ export default function LiveListManagement() {
                     bgcolor: isDark ? 'rgba(16,185,129,0.08)' : 'rgba(16,185,129,0.04)',
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: 0.5
+                    gap: 0.4
                   }}
                 >
                   <Typography variant="caption" sx={{ fontWeight: 800, color: '#10b981' }}>
-                    TOTAL EARNER PAYOUT
+                    EARNER PAYOUT
                   </Typography>
                   <Typography variant="h5" sx={{ fontWeight: 800, color: '#10b981' }}>
-                    ₹{liveEconomics.totalMemberPayout.toFixed(2)}
+                    −₹{liveEconomics.totalMemberPayout.toFixed(2)}
                   </Typography>
                   <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.68rem' }}>
                     Direct earner wallet credit
@@ -1367,21 +1542,49 @@ export default function LiveListManagement() {
                     bgcolor: isDark ? 'rgba(245,158,11,0.08)' : 'rgba(245,158,11,0.04)',
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: 0.5
+                    gap: 0.4
                   }}
                 >
                   <Typography variant="caption" sx={{ fontWeight: 800, color: '#f59e0b' }}>
-                    TOTAL BULKER PROFIT
+                    BULKER PROFIT
                   </Typography>
                   <Typography variant="h5" sx={{ fontWeight: 800, color: '#f59e0b' }}>
-                    ₹{liveEconomics.totalBulkerProfit.toFixed(2)}
+                    −₹{liveEconomics.totalBulkerProfit.toFixed(2)}
                   </Typography>
                   <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.68rem' }}>
-                    Commission across bulkers
+                    Assigned rate margin
                   </Typography>
                 </Paper>
 
-                {/* 4. Net Platform Profit */}
+                {/* 4. Referral Bonus (LIVE Real-time) */}
+                <Paper
+                  elevation={0}
+                  sx={{
+                    p: 2,
+                    borderRadius: '16px',
+                    border: '1px solid',
+                    borderColor: 'rgba(236,72,153,0.35)',
+                    bgcolor: isDark ? 'rgba(236,72,153,0.1)' : 'rgba(236,72,153,0.05)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 0.4
+                  }}
+                >
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                    <CardGiftcardIcon sx={{ fontSize: 13, color: '#ec4899' }} />
+                    <Typography variant="caption" sx={{ fontWeight: 800, color: '#ec4899' }}>
+                      REFERRAL BONUS
+                    </Typography>
+                  </Box>
+                  <Typography variant="h5" sx={{ fontWeight: 800, color: '#ec4899' }}>
+                    −₹{liveEconomics.totalReferralBonus.toFixed(2)}
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.68rem' }}>
+                    {liveEconomics.eligibleReferralCount} eligible × ₹0.60
+                  </Typography>
+                </Paper>
+
+                {/* 5. Net Platform Profit */}
                 <Paper
                   elevation={0}
                   sx={{
@@ -1394,22 +1597,56 @@ export default function LiveListManagement() {
                       : isDark ? 'rgba(239,68,68,0.15)' : 'rgba(239,68,68,0.08)',
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: 0.5
+                    gap: 0.4,
+                    gridColumn: { xs: '1 / -1', lg: 'auto' }
                   }}
                 >
                   <Typography variant="caption" sx={{ fontWeight: 800, color: liveEconomics.netPlatformProfit >= 0 ? '#10b981' : '#ef4444' }}>
-                    NET PLATFORM PROFIT
+                    NET PROFIT
                   </Typography>
                   <Typography variant="h5" sx={{ fontWeight: 800, color: liveEconomics.netPlatformProfit >= 0 ? '#10b981' : '#ef4444' }}>
                     {liveEconomics.netPlatformProfit >= 0 ? '+' : ''}₹{liveEconomics.netPlatformProfit.toFixed(2)}
                   </Typography>
                   <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.68rem' }}>
                     {liveEconomics.totalSponsorBilling > 0
-                      ? `${((liveEconomics.netPlatformProfit / liveEconomics.totalSponsorBilling) * 100).toFixed(1)}% Platform Margin`
-                      : 'Gross Margin'}
+                      ? `${((liveEconomics.netPlatformProfit / liveEconomics.totalSponsorBilling) * 100).toFixed(1)}% Margin (after ref)`
+                      : 'After all payouts & ref'}
                   </Typography>
                 </Paper>
               </Box>
+
+              {/* Live Formula Strip */}
+              {liveEconomics.selectedCount > 0 && (
+                <Box
+                  sx={{
+                    px: 2,
+                    py: 1,
+                    borderRadius: '12px',
+                    bgcolor: isDark ? 'rgba(15,23,42,0.7)' : 'rgba(248,250,252,0.9)',
+                    border: '1px dashed',
+                    borderColor: isDark ? 'rgba(148,163,184,0.25)' : 'rgba(100,116,139,0.25)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: 1,
+                    fontSize: '0.76rem',
+                    fontFamily: 'monospace',
+                    fontWeight: 700
+                  }}
+                >
+                  <span style={{ color: '#6366f1' }}>₹{liveEconomics.totalSponsorBilling.toFixed(2)}</span>
+                  <span style={{ opacity: 0.6 }}>−</span>
+                  <span style={{ color: '#10b981' }}>₹{liveEconomics.totalMemberPayout.toFixed(2)} (Users)</span>
+                  <span style={{ opacity: 0.6 }}>−</span>
+                  <span style={{ color: '#f59e0b' }}>₹{liveEconomics.totalBulkerProfit.toFixed(2)} (Bulker)</span>
+                  <span style={{ opacity: 0.6 }}>−</span>
+                  <span style={{ color: '#ec4899' }}>₹{liveEconomics.totalReferralBonus.toFixed(2)} ({liveEconomics.eligibleReferralCount} Ref)</span>
+                  <span style={{ opacity: 0.6 }}>=</span>
+                  <span style={{ color: liveEconomics.netPlatformProfit >= 0 ? '#10b981' : '#ef4444' }}>
+                    {liveEconomics.netPlatformProfit >= 0 ? '+' : ''}₹{liveEconomics.netPlatformProfit.toFixed(2)} Profit
+                  </span>
+                </Box>
+              )}
 
               {/* Bulker-wise Breakdown Bar */}
               {liveEconomics.bulkerBreakdown.length > 0 && (
@@ -1426,7 +1663,7 @@ export default function LiveListManagement() {
                   }}
                 >
                   <Typography variant="caption" sx={{ fontWeight: 800, color: 'text.secondary', letterSpacing: '0.04em' }}>
-                    BULKER-WISE LIVE DISTRIBUTION BREAKDOWN:
+                    BULKER-WISE LIVE PROFIT BREAKDOWN:
                   </Typography>
                   <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1.2 }}>
                     {liveEconomics.bulkerBreakdown.map((b) => (
@@ -1435,18 +1672,19 @@ export default function LiveListManagement() {
                         elevation={0}
                         sx={{
                           px: 1.5,
-                          py: 0.8,
+                          py: 0.9,
                           borderRadius: '10px',
                           border: '1px solid',
                           borderColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)',
                           bgcolor: isDark ? 'rgba(255,255,255,0.04)' : '#fff',
                           display: 'flex',
                           alignItems: 'center',
-                          gap: 1.5
+                          flexWrap: 'wrap',
+                          gap: 1.2
                         }}
                       >
-                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.8 }}>
-                          <BusinessIcon sx={{ fontSize: 16, color: '#6366f1' }} />
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.6 }}>
+                          <BusinessIcon sx={{ fontSize: 15, color: '#6366f1' }} />
                           <Typography variant="caption" sx={{ fontWeight: 800, color: 'text.primary' }}>
                             {b.name} ({b.code}):
                           </Typography>
@@ -1454,17 +1692,35 @@ export default function LiveListManagement() {
                         <Chip
                           size="small"
                           label={`${b.count} Live`}
-                          sx={{ height: 20, fontSize: '0.68rem', fontWeight: 800, bgcolor: 'rgba(16,185,129,0.15)', color: '#10b981' }}
+                          sx={{ height: 20, fontSize: '0.67rem', fontWeight: 800, bgcolor: 'rgba(16,185,129,0.15)', color: '#10b981' }}
                         />
                         <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: '0.72rem' }}>
-                          Earners: <b style={{ color: '#10b981' }}>₹{b.memberAmount.toFixed(2)}</b>
+                          Rev: <b style={{ color: '#6366f1' }}>₹{b.sponsorRevenue.toFixed(2)}</b>
                         </Typography>
                         <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: '0.72rem' }}>
-                          Bulker Profit: <b style={{ color: '#f59e0b' }}>₹{b.bulkerProfit.toFixed(2)}</b>
+                          Cost: <b style={{ color: isDark ? '#e2e8f0' : '#0f172a' }}>₹{b.grossCost.toFixed(2)}</b>
                         </Typography>
-                        <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: '0.72rem' }}>
-                          Total Cost: <b style={{ color: isDark ? '#fff' : '#000' }}>₹{b.totalCost.toFixed(2)}</b>
-                        </Typography>
+                        {b.bulkerProfit > 0 && (
+                          <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: '0.72rem' }}>
+                            Bulker: <b style={{ color: '#f59e0b' }}>₹{b.bulkerProfit.toFixed(2)}</b>
+                          </Typography>
+                        )}
+                        {b.referralBonus > 0 && (
+                          <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: '0.72rem' }}>
+                            Ref ({b.referralCount}): <b style={{ color: '#ec4899' }}>−₹{b.referralBonus.toFixed(2)}</b>
+                          </Typography>
+                        )}
+                        <Chip
+                          size="small"
+                          label={`Profit: ${b.netProfit >= 0 ? '+' : ''}₹${b.netProfit.toFixed(2)}`}
+                          sx={{
+                            height: 21,
+                            fontSize: '0.68rem',
+                            fontWeight: 800,
+                            bgcolor: b.netProfit >= 0 ? 'rgba(16,185,129,0.18)' : 'rgba(239,68,68,0.18)',
+                            color: b.netProfit >= 0 ? '#10b981' : '#ef4444'
+                          }}
+                        />
                       </Paper>
                     ))}
                   </Box>
@@ -1603,25 +1859,170 @@ export default function LiveListManagement() {
                 </Box>
               </Box>
 
-              {/* Members Interactive Grid: Select triggers auto-clear & auto-focus */}
+              {/* Filter, Bulker & A-Z Sort Toolbar */}
               <Box
                 sx={{
-                  maxHeight: 580,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 1.5,
+                  p: 1.5,
+                  borderRadius: '14px',
+                  bgcolor: isDark ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.02)',
+                  border: '1px solid',
+                  borderColor: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)'
+                }}
+              >
+                {/* Status & Referral Filters */}
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.8, flexWrap: 'wrap' }}>
+                  <FilterListIcon sx={{ fontSize: 16, color: 'text.secondary', mr: 0.3 }} />
+                  {[
+                    { key: 'all', label: `All (${members.length})`, color: '#6366f1' },
+                    { key: 'selected', label: `Live (${selectedIds.length})`, color: '#10b981' },
+                    { key: 'unselected', label: `Not Live (${Math.max(0, members.length - selectedIds.length)})`, color: '#f59e0b' },
+                    { key: 'referral', label: `Ref Eligible (${members.filter(m => m.is_referral_eligible).length})`, color: '#ec4899' }
+                  ].map(f => {
+                    const active = statusFilter === f.key;
+                    return (
+                      <Chip
+                        key={f.key}
+                        size="small"
+                        label={f.label}
+                        onClick={() => setStatusFilter(f.key)}
+                        sx={{
+                          fontWeight: 700,
+                          fontSize: '0.72rem',
+                          borderRadius: '8px',
+                          cursor: 'pointer',
+                          bgcolor: active ? `${f.color}22` : isDark ? 'rgba(255,255,255,0.04)' : '#fff',
+                          color: active ? f.color : 'text.secondary',
+                          border: '1px solid',
+                          borderColor: active ? f.color : isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)',
+                          transition: 'all 0.15s ease',
+                          '&:hover': { borderColor: f.color }
+                        }}
+                      />
+                    );
+                  })}
+
+                  {/* Bulker Quick Filters */}
+                  {bulkerFilterOptions.length > 1 && (
+                    <>
+                      <Divider orientation="vertical" flexItem sx={{ mx: 0.5, borderColor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.1)' }} />
+                      <Chip
+                        size="small"
+                        label="All Bulkers"
+                        onClick={() => setBulkerFilter('ALL')}
+                        sx={{
+                          fontWeight: 700,
+                          fontSize: '0.7rem',
+                          borderRadius: '8px',
+                          cursor: 'pointer',
+                          bgcolor: bulkerFilter === 'ALL' ? 'rgba(99,102,241,0.18)' : 'transparent',
+                          color: bulkerFilter === 'ALL' ? '#6366f1' : 'text.secondary',
+                          border: '1px solid',
+                          borderColor: bulkerFilter === 'ALL' ? '#6366f1' : isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)'
+                        }}
+                      />
+                      {bulkerFilterOptions.map(b => {
+                        const active = bulkerFilter === b.code;
+                        return (
+                          <Chip
+                            key={b.code}
+                            size="small"
+                            label={`${b.name} (${b.count})`}
+                            onClick={() => setBulkerFilter(b.code)}
+                            sx={{
+                              fontWeight: 700,
+                              fontSize: '0.7rem',
+                              borderRadius: '8px',
+                              cursor: 'pointer',
+                              bgcolor: active ? 'rgba(99,102,241,0.18)' : 'transparent',
+                              color: active ? '#6366f1' : 'text.secondary',
+                              border: '1px solid',
+                              borderColor: active ? '#6366f1' : isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)'
+                            }}
+                          />
+                        );
+                      })}
+                    </>
+                  )}
+                </Box>
+
+                {/* Sort Controls (A→Z, Z→A, Bulker, Selected First) */}
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.6, flexWrap: 'wrap' }}>
+                  <SortByAlphaIcon sx={{ fontSize: 16, color: 'text.secondary', mr: 0.2 }} />
+                  {[
+                    { key: 'alpha-asc', label: 'A → Z' },
+                    { key: 'alpha-desc', label: 'Z → A' },
+                    { key: 'selected', label: 'Live First' },
+                    { key: 'bulker', label: 'By Bulker' },
+                    { key: 'default', label: 'Default' }
+                  ].map(s => {
+                    const active = sortBy === s.key;
+                    return (
+                      <Button
+                        key={s.key}
+                        size="small"
+                        onClick={() => setSortBy(s.key)}
+                        sx={{
+                          minWidth: 0,
+                          px: 1.2,
+                          py: 0.35,
+                          borderRadius: '8px',
+                          fontSize: '0.7rem',
+                          fontWeight: 800,
+                          textTransform: 'none',
+                          bgcolor: active ? '#6366f1' : isDark ? 'rgba(255,255,255,0.04)' : '#fff',
+                          color: active ? '#fff' : 'text.secondary',
+                          border: '1px solid',
+                          borderColor: active ? '#6366f1' : isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)',
+                          '&:hover': {
+                            bgcolor: active ? '#4f46e5' : isDark ? 'rgba(99,102,241,0.12)' : 'rgba(99,102,241,0.08)'
+                          }
+                        }}
+                      >
+                        {s.label}
+                      </Button>
+                    );
+                  })}
+                </Box>
+              </Box>
+
+              {/* Members Interactive Grid: Ultra-smooth scrolling & O(1) toggle */}
+              <Box
+                sx={{
+                  maxHeight: 600,
                   overflowY: 'auto',
-                  pr: 0.5,
+                  scrollBehavior: 'smooth',
+                  overscrollBehavior: 'contain',
+                  WebkitOverflowScrolling: 'touch',
+                  pr: 0.8,
                   display: 'grid',
                   gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr', md: 'repeat(3, 1fr)', lg: 'repeat(4, 1fr)' },
                   gap: 1.5,
-                  width: '100%'
+                  width: '100%',
+                  alignContent: 'start',
+                  '&::-webkit-scrollbar': { width: 7 },
+                  '&::-webkit-scrollbar-track': {
+                    bgcolor: isDark ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.03)',
+                    borderRadius: 4
+                  },
+                  '&::-webkit-scrollbar-thumb': {
+                    bgcolor: isDark ? 'rgba(99,102,241,0.35)' : 'rgba(99,102,241,0.28)',
+                    borderRadius: 4,
+                    '&:hover': { bgcolor: isDark ? 'rgba(99,102,241,0.6)' : 'rgba(99,102,241,0.5)' }
+                  }
                 }}
               >
                 {filteredMembers.length === 0 ? (
                   <Box sx={{ gridColumn: '1 / -1', py: 6, textAlign: 'center' }}>
-                    <Typography color="text.secondary">No submissions match your search query.</Typography>
+                    <Typography color="text.secondary">No submissions match your search or filter criteria.</Typography>
                   </Box>
                 ) : (
                   filteredMembers.map(u => {
-                    const isSelected = selectedIds.includes(u.id);
+                    const isSelected = selectedIdSet.has(u.id);
                     return (
                       <Paper 
                         key={u.id}
@@ -1631,13 +2032,14 @@ export default function LiveListManagement() {
                           p: 1.5, 
                           borderRadius: '14px', 
                           cursor: 'pointer',
+                          contain: 'layout style',
                           border: '1.5px solid',
                           borderColor: isSelected ? '#10b981' : isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)',
                           bgcolor: isSelected
                             ? isDark ? 'rgba(16,185,129,0.1)' : 'rgba(16,185,129,0.05)'
                             : isDark ? 'rgba(255,255,255,0.02)' : 'rgba(255,255,255,0.6)',
-                          boxShadow: isSelected ? '0 4px 14px rgba(16,185,129,0.2)' : 'none',
-                          transition: 'all 0.15s ease-in-out',
+                          boxShadow: isSelected ? '0 4px 14px rgba(16,185,129,0.18)' : 'none',
+                          transition: 'border-color 0.12s ease, background-color 0.12s ease, transform 0.12s ease',
                           display: 'flex',
                           flexDirection: 'column',
                           gap: 1,
@@ -1714,11 +2116,32 @@ export default function LiveListManagement() {
                             </Typography>
                           </Box>
 
-                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.8 }}>
-                            <AssignmentIndIcon sx={{ fontSize: 13, color: '#6366f1' }} />
-                            <Typography variant="caption" sx={{ fontWeight: 600, color: '#6366f1', fontSize: '0.72rem' }} noWrap>
-                              {u.formatted_bulker}
-                            </Typography>
+                          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 0.5 }}>
+                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.8, minWidth: 0 }}>
+                              <AssignmentIndIcon sx={{ fontSize: 13, color: '#6366f1', flexShrink: 0 }} />
+                              <Typography variant="caption" sx={{ fontWeight: 600, color: '#6366f1', fontSize: '0.72rem' }} noWrap>
+                                {u.formatted_bulker}
+                              </Typography>
+                            </Box>
+                            {u.is_referral_eligible && (
+                              <Tooltip title={`Referrer: ${u.referrer_name || u.referrer_earner_id} (₹0.60 bonus)`}>
+                                <Chip
+                                  size="small"
+                                  icon={<CardGiftcardIcon sx={{ fontSize: '11px !important', color: '#ec4899 !important' }} />}
+                                  label="₹0.60"
+                                  sx={{
+                                    height: 18,
+                                    fontSize: '0.6rem',
+                                    fontWeight: 800,
+                                    bgcolor: 'rgba(236,72,153,0.14)',
+                                    color: '#ec4899',
+                                    border: '1px solid rgba(236,72,153,0.3)',
+                                    flexShrink: 0,
+                                    '& .MuiChip-label': { px: 0.5 }
+                                  }}
+                                />
+                              </Tooltip>
+                            )}
                           </Box>
                         </Box>
                       </Paper>
